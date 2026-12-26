@@ -47,7 +47,7 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); retu
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ===================== 2. MA'LUMOTLAR VA FIREBASE ===================== */
-const DB_URL = 'https://samraf-davomat-default-rtdb.firebaseio.com/samrafData.json';
+const DB_URL = 'https://samraf-davomat-3a653-default-rtdb.firebaseio.com/samrafData.json';
 const DB_ROOT = DB_URL.replace('/samrafData.json', '');
 const LS_STATE = 'samraf_davomat_state_v1', LS_OUT = 'samraf_davomat_outbox_v1', LS_SESS = 'samraf_davomat_session_v1', LS_LOCAL = 'samraf_davomat_local_v1';
 
