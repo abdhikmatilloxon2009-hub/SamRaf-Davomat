@@ -1,24 +1,18 @@
 {
-"name": "SamRaf Davomat",
-"short_name": "SamRaf Davomat",
-"description": "SamRaf ishlab chiqarish, davomat va obyektlar nazorati ilovasi",
-"start_url": "./index.html",
-"display": "standalone",
-"orientation": "portrait",
-"background_color": "#0f172a",
-"theme_color": "#0f172a",
-"icons": [
-{
-"src": "icon.png",
-"sizes": "192x192",
-"type": "image/png",
-"purpose": "any maskable"
-},
-{
-"src": "icon.png",
-"sizes": "512x512",
-"type": "image/png",
-"purpose": "any maskable"
-}
-]
+  "name": "SamRaf Davomat",
+  "short_name": "SamRaf",
+  "description": "SAMRAF loft mebel va metall konstruksiya: davomat, zakaz va hisob",
+  "id": "./index.html",
+  "start_url": "./index.html",
+  "scope": "./",
+  "lang": "uz",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f1114",
+  "theme_color": "#0f1114",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
 }

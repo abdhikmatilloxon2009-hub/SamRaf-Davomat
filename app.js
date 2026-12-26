@@ -1,0 +1,1274 @@
+'use strict';
+/* =====================================================================
+   SamRaf Davomat — ilova mantig'i
+   1. Yordamchilar  2. Ma'lumotlar va Firebase  3. Hisob-kitob
+   4. Media         5. Interfeys asosi          6. Boshliq/prorab oynalari
+   7. Ishchi        8. Chat                     9. Amallar va formalar
+   10. Dock, bildirishnoma, ishga tushirish
+   ===================================================================== */
+
+/* ===================== 1. YORDAMCHILAR ===================== */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ic = (n, s) => `<svg class="ic${s ? ' s' : ''}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const uid = p => p + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const vals = o => o ? Object.values(o).filter(x => x !== null && x !== undefined) : [];
+const list = o => Object.entries(o || {}).filter(e => e[1] && typeof e[1] === 'object').map(([id, v]) => ({ ...v, id }));
+const pad = n => String(n).padStart(2, '0');
+const money = n => Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
+const som = n => `<span class="money">${money(n)} so‘m</span>`;
+const digits = s => Number(String(s ?? '').replace(/[^\d]/g, '')) || 0;
+const clone = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+const MONTHS = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'];
+const WD = ['Du', 'Se', 'Cho', 'Pa', 'Ju', 'Sha', 'Ya'];
+const WDL = ['yakshanba', 'dushanba', 'seshanba', 'chorshanba', 'payshanba', 'juma', 'shanba'];
+
+let clockOffset = 0;                       // telefon soati noto'g'ri bo'lsa server vaqti bilan tuzatiladi
+const now = () => Date.now() + clockOffset;
+const dkey = (t = now()) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const today = () => dkey();
+const hm = t => { const d = new Date(t); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+const at = (date, time) => { const [y, m, d] = date.split('-').map(Number), [h, i] = time.split(':').map(Number); return new Date(y, m - 1, d, h, i).getTime(); };
+const wday = date => new Date(at(date, '12:00')).getDay();
+const addDays = (date, n) => { const [y, m, d] = date.split('-').map(Number); return dkey(new Date(y, m - 1, d + n, 12).getTime()); };
+const addMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number), d = new Date(y, m - 1 + n, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
+const daysIn = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).getDate(); };
+const mName = ym => MONTHS[+ym.slice(5) - 1] + ' ' + ym.slice(0, 4);
+const dName = date => date ? `${+date.slice(8)}-${MONTHS[+date.slice(5, 7) - 1].toLowerCase()}` : '';
+const dFull = date => `${dName(date)}, ${WDL[wday(date)]}`;
+const hText = h => { const m = Math.max(0, Math.round(h * 60)); return m < 60 ? `${m} daq` : `${Math.floor(m / 60)} soat${m % 60 ? ' ' + m % 60 + ' daq' : ''}`; };
+const hms = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`; };
+const mmss = s => `${Math.floor(s / 60)}:${pad(Math.floor(s) % 60)}`;
+const meters = (a, b) => { const R = 6371000, r = Math.PI / 180, x = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lng - a.lng) * r / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
+const distText = m => m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(1) + ' km';
+const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* ===================== 2. MA'LUMOTLAR VA FIREBASE ===================== */
+const DB_URL = 'https://samraf-davomat-default-rtdb.firebaseio.com/samrafData.json';
+const DB_ROOT = DB_URL.replace('/samrafData.json', '');
+const LS_STATE = 'samraf_davomat_state_v1', LS_OUT = 'samraf_davomat_outbox_v1', LS_SESS = 'samraf_davomat_session_v1', LS_LOCAL = 'samraf_davomat_local_v1';
+
+const defaults = () => ({
+  meta: { schema: 2 },
+  auth: { adminLogin: 'admin', adminPass: '777', prorabLogin: 'prorab', prorabPass: '555' },
+  settings: { prorabKassa: true, clampStart: false, workStart: '08:00', workEnd: '18:00' },
+  workers: { w1: { name: 'Jasur', login: 'jasur', pass: '111', position: 'Usta', salary: 3900000, createdAt: 0 } }
+});
+
+let S = lsGet(LS_STATE, null);
+let synced = !!(S && S.meta && S.meta.schema === 2);
+if (!synced) { const old = S; S = defaults(); if (old && (old.workers || old.orders)) { lsSet(LS_STATE + '_eski', old); try { S = fromLegacy(old); } catch { S = defaults(); } } }
+let outbox = lsGet(LS_OUT, []);            // internet yo'qligida kutib turadigan o'zgarishlar
+let local = lsGet(LS_LOCAL, {});
+let U = null;                              // kirgan foydalanuvchi {key, role, name}
+let syncState = 'busy', view = '';
+
+function setPath(obj, path, val) {
+  const keys = String(path).split('/').filter(Boolean);
+  if (!keys.length) return;
+  let o = obj;
+  for (let i = 0; i < keys.length - 1; i++) { if (typeof o[keys[i]] !== 'object' || o[keys[i]] === null) { if (val === null) return; o[keys[i]] = {}; } o = o[keys[i]]; }
+  const k = keys[keys.length - 1];
+  if (val === null || val === undefined) delete o[k]; else o[k] = clone(val);
+}
+const applyPatch = p => { for (const k in p) setPath(S, k, p[k]); };
+
+let saveT = 0;
+function saveLocal() {
+  clearTimeout(saveT);
+  saveT = setTimeout(() => {
+    if (lsSet(LS_STATE, S)) return;
+    const s = clone(S);                    // joy yetmasa: chatning faqat oxirgi xabarlari saqlanadi
+    for (const c in s.messages || {}) s.messages[c] = Object.fromEntries(list(s.messages[c]).sort((a, b) => b.ts - a.ts).slice(0, 40).map(m => [m.id, m]));
+    lsSet(LS_STATE, s);
+  }, 250);
+}
+
+/* Har bir o'zgarish faqat o'zi tegishli joyga yoziladi — ikki telefon bir-birining ma'lumotini o'chirib yubormaydi */
+function commit(patch) {
+  applyPatch(patch);
+  outbox.push(patch);
+  lsSet(LS_OUT, outbox);
+  saveLocal(); render(); flush();
+}
+
+async function http(url, opt = {}, ms = 12000) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
+  try { return await fetch(url, { cache: 'no-store', ...opt, signal: c.signal }); } finally { clearTimeout(t); }
+}
+const SYNC_ERR = { off: 'Internet yo‘q', denied: 'Firebase ruxsat bermadi: bazaning Rules bo‘limini tekshiring', nodb: 'Firebase bazasi topilmadi: manzil noto‘g‘ri yoki baza ochilmagan' };
+const errState = e => e.status === 401 || e.status === 403 ? 'denied' : e.status === 404 || e.status === 423 ? 'nodb' : 'off';
+function setSync(s) {
+  if ((s === 'denied' || s === 'nodb') && syncState !== s) toast(SYNC_ERR[s], 'err');
+  const ch = syncState !== s; syncState = s; if (ch && view === 'sozlama') render();
+  const d = $('#syncDot'), T = { on: 'Ulangan', busy: 'Yangilanmoqda', ...SYNC_ERR };
+  d.className = 'sync ' + (s === 'denied' || s === 'nodb' ? 'off' : s); d.title = T[s]; d.setAttribute('aria-label', T[s]);
+}
+let flushing = false, retryT = 0;
+async function flush() {
+  if (flushing || !outbox.length) return;
+  flushing = true; clearTimeout(retryT); setSync('busy');
+  try {
+    while (outbox.length) {
+      const r = await http(DB_URL + '?print=silent', { method: 'PATCH', body: JSON.stringify(outbox[0]) }, 20000);
+      if (r.ok || r.status === 400) {
+        if (!r.ok) toast('Bitta o‘zgarish saqlanmadi', 'err');
+        outbox.shift(); lsSet(LS_OUT, outbox);
+      } else throw Object.assign(new Error('http'), { status: r.status });
+    }
+    setSync('on');
+  } catch (e) {
+    setSync(errState(e));
+    retryT = setTimeout(flush, 6000);
+  }
+  flushing = false;
+}
+
+async function acceptRemote(data) {
+  if (data === null) {                     // baza bo'sh: birinchi ishga tushirish
+    await http(DB_URL + '?print=silent', { method: 'PUT', body: JSON.stringify(S) }, 20000);
+  } else if (!data.meta || data.meta.schema !== 2) {   // eski ilova formati: nusxa olib, o'giramiz
+    const b = await http(`${DB_ROOT}/samrafBackup/b${Date.now()}.json?print=silent`, { method: 'PUT', body: JSON.stringify(data) }, 60000);
+    if (!b.ok) throw Object.assign(new Error('backup'), { status: b.status });
+    S = fromLegacy(data);
+    await http(DB_URL + '?print=silent', { method: 'PUT', body: JSON.stringify(S) }, 60000);
+  } else S = data;
+  synced = true;
+  outbox.forEach(applyPatch);
+  afterRemote();
+}
+async function pullStateFromFirebase(silent = true, force = false) {
+  if (!force && outbox.length) await flush();
+  setSync('busy');
+  try {
+    const r = await http(DB_URL + '?t=' + Date.now());
+    if (!r.ok) throw Object.assign(new Error('http'), { status: r.status });
+    await acceptRemote(await r.json());
+    setSync('on');
+    if (outbox.length) flush();
+    if (!silent && !force) toast('Ma’lumotlar yangilandi');
+    return true;
+  } catch (e) {
+    setSync(errState(e));
+    return false;
+  }
+}
+function afterRemote() {
+  saveLocal();
+  if (U) {
+    if (U.role === 'worker' && !activeWorker(U.key)) { logout(); toast('Bu login o‘chirilgan', 'err'); return; }
+    U.name = nameOf(U.key);
+    incoming();
+  }
+  render();
+}
+
+/* Jonli ulanish (Server-Sent Events) */
+let es = null, esLast = 0;
+function openStream() {
+  closeStream();
+  if (!U || !window.EventSource) return;
+  es = new EventSource(DB_URL);
+  esLast = Date.now();
+  const on = kind => async ev => {
+    esLast = Date.now();
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (!m) return;
+    if (kind === 'put' && m.path === '/') { try { await acceptRemote(m.data); setSync(outbox.length ? 'busy' : 'on'); } catch { setSync('off'); } return; }
+    if (kind === 'put') setPath(S, m.path, m.data); else for (const k in m.data) setPath(S, m.path + '/' + k, m.data[k]);
+    outbox.forEach(applyPatch);
+    if (!outbox.length) setSync('on');
+    afterRemote();
+  };
+  es.addEventListener('put', on('put'));
+  es.addEventListener('patch', on('patch'));
+  es.addEventListener('keep-alive', () => { esLast = Date.now(); });
+  es.addEventListener('cancel', () => { setSync('denied'); closeStream(); });
+  es.onerror = () => { if (!navigator.onLine) setSync('off'); else if (es && es.readyState === 2) pullStateFromFirebase(true); };
+}
+function closeStream() { if (es) { es.close(); es = null; } }
+function reconnect() {
+  if (!U || document.hidden) return;
+  if (!es || es.readyState === 2 || Date.now() - esLast > 75000) { openStream(); pullStateFromFirebase(true); }
+  else if (outbox.length) flush();
+}
+async function syncClock() {
+  try {
+    const a = Date.now(), r = await http(`${DB_ROOT}/samrafMedia/_clock.json`, { method: 'PUT', body: '{".sv":"timestamp"}' }, 8000), b = Date.now();
+    const t = await r.json();
+    if (typeof t === 'number') { const o = t - (a + b) / 2; clockOffset = Math.abs(o) > 5000 ? o : 0; }
+  } catch { /* server vaqti olinmasa telefon soati ishlatiladi */ }
+}
+
+/* ---------- eski ilovalar formatini o'girish ---------- */
+function fromLegacy(raw) {
+  const L = Array.isArray(raw) ? { workers: raw } : (raw.state || raw.data || raw);
+  const N = { ...defaults(), workers: {} };
+  const arr = x => Array.isArray(x) ? x.filter(Boolean) : x && typeof x === 'object' ? Object.entries(x).filter(e => e[1] && typeof e[1] === 'object').map(([k, v]) => ({ id: k, ...v })) : [];
+  const key = (v, p) => String(v ?? uid(p)).replace(/[.#$/[\]]/g, '_');
+  const kid = (v, p) => /^\d+$/.test(key(v, p)) ? p + '_' + v : key(v, p);
+  const num = (...a) => { for (const v of a) if (v !== undefined && v !== null && v !== '') return digits(v); return 0; };
+  const gps = (g, r) => g && Number(g.lat) && Number(g.lng ?? g.lon) ? { lat: +g.lat, lng: +(g.lng ?? g.lon), radius: +(g.radius || r || 150) } : null;
+  const dt = v => /^\d{4}-\d\d-\d\d/.test(v || '') ? v.slice(0, 10) : today();
+  const a = L.authSettings || L.auth || L.credentials || L.settings || L;
+  for (const k of ['adminLogin', 'adminPass', 'prorabLogin', 'prorabPass']) if (a[k]) N.auth[k] = String(a[k]);
+  const g = gps(L.workshopGPS || L.workplace || L.mainLocation || L.mainGps || L.workshop || L.location);
+  if (g) N.workplace = { ...g, name: (L.workplace || {}).name || 'Asosiy ish joyi' };
+  arr(L.workers || L.employees).forEach(w => {
+    N.workers[kid(w.id, 'w')] = { name: w.name || w.fullName || 'Ishchi', login: String(w.login || w.username || '').trim().toLowerCase(), pass: String(w.pass ?? w.password ?? w.parol ?? ''), phone: w.phone || '', position: w.position || w.job || '', salary: num(w.monthlySalary, w.salary, w.oylik), createdAt: 0 };
+  });
+  const cash = {}, addCash = (id, c) => { cash[id] = c; };
+  const T = { kirim: 'kirim', income: 'kirim', in: 'kirim', chiqim: 'chiqim', expense: 'chiqim', out: 'chiqim', avans: 'avans', advance: 'avans', jarima: 'jarima', fine: 'jarima', bonus: 'bonus', oylik: 'oylik' };
+  const att = L.attendance || L.davomat || {}, A2 = {};
+  const putAtt = (date, w, r) => {
+    if (!r || typeof r !== 'object') return;
+    const inn = r.checkInTime || r.checkIn || r.in || r.start, out = r.checkOutTime || r.checkOut || r.out || r.end, rec = {};
+    const ts = v => typeof v === 'number' ? v : /^\d{1,2}:\d\d/.test(v || '') ? at(date, v) : Date.parse(v) || null;
+    const i = ts(inn); let o = ts(out);
+    if (i) { if (o && o < i) o += 864e5; rec.shifts = { s1: { in: i, ...(o ? { out: o } : {}), ...(r.checkInGPS ? { gpsIn: r.checkInGPS } : {}) } }; }
+    const mult = r.multiplier ?? r.stavka ?? r.rate;
+    if (typeof mult === 'number' && (!i || o)) rec.override = mult;
+    if (Object.keys(rec).length) (A2[date] = A2[date] || {})[kid(w, 'w')] = rec;
+  };
+  if (Array.isArray(att)) att.filter(Boolean).forEach(r => putAtt(dt(r.date), r.workerId || r.worker, r));
+  else for (const d in att) {
+    if (/^\d{4}-\d\d-\d\d$/.test(d)) for (const w in att[d]) putAtt(d, w, att[d][w]);
+    else if (att[d] && att[d].date) putAtt(dt(att[d].date), att[d].workerId || att[d].worker, att[d]);
+    else if (att[d] && typeof att[d] === 'object') for (const k in att[d]) if (/^\d{4}-\d\d-\d\d$/.test(k)) putAtt(k, d, att[d][k]);
+  }
+  N.attendance = A2; N.orders = {};
+  arr(L.orders || L.zakazlar || L.projects).forEach(o => {
+    const id = kid(o.id, 'o'), date = dt(o.date || o.createdAt), pays = {}, title = o.title || o.name || 'Zakaz';
+    const old = arr(o.payments || o.advances);
+    (old.length ? old : num(o.advance, o.avans) ? [{ amount: num(o.advance, o.avans), date, note: '1-avans' }] : []).forEach((p, i) => {
+      const pid = `p_${id}_${i}`; pays[pid] = { amount: num(p.amount, p.sum), date: dt(p.date || date), note: p.note || '', ts: at(dt(p.date || date), '12:00') + i };
+      addCash('c_' + pid, { type: 'kirim', amount: pays[pid].amount, date: pays[pid].date, note: `${title}: ${i + 1}-avans`, orderId: id, payId: pid, ts: pays[pid].ts });
+    });
+    const st = String(o.status || ''), wr = o.assignedWorkers || o.workers || {}, ws = Object.entries(wr).map(([k, v]) => v === true ? k : v).filter(Boolean);
+    N.orders[id] = { title, client: o.clientName || o.client || o.customer || '', phone: o.clientPhone || o.phone || '', address: o.clientAddress || o.address || '', total: num(o.total, o.price, o.sum), deadline: /^\d{4}-/.test(o.deadline || '') ? o.deadline.slice(0, 10) : '', note: o.desc || o.note || o.description || '', gps: gps(o.gps || (o.lat ? o : null)), workers: Object.fromEntries(ws.map(w => [kid(typeof w === 'object' ? w.id : w, 'w'), true])), status: /done|tugat|complete|topshir/i.test(st) ? 'done' : /new|yangi/i.test(st) ? 'new' : 'progress', payments: pays, createdAt: at(date, '09:00') };
+  });
+  [...arr(L.advances).map(x => ({ ...x, type: x.type || 'avans' })), ...arr(L.generalExpenses).map(x => ({ ...x, type: x.type || 'chiqim' })), ...arr(L.cash || L.kassa || L.transactions)].forEach(c => {
+    const type = T[String(c.type).toLowerCase()] || 'chiqim', date = dt(c.date);
+    if (c.orderId && type === 'kirim') return;
+    addCash(kid(c.id, 'c'), { type, amount: num(c.amount, c.sum), date, month: date.slice(0, 7), note: c.note || c.title || c.desc || c.text || '', ts: at(date, '12:00'), ...(c.workerId ? { workerId: kid(c.workerId, 'w') } : {}) });
+  });
+  N.cash = cash; N.materials = {}; N.tools = {};
+  arr(L.inventory || L.materials || L.ombor).forEach(m => { N.materials[kid(m.id, 'm')] = { name: m.name || m.title || '', qty: Number(m.qty ?? m.quantity ?? m.count) || 0, unit: m.unit || 'dona', min: Number(m.min) || 0 }; });
+  arr(L.tools || L.instruments).forEach(t => { const h = t.holderId && t.holderId !== 'sexga' ? { [kid(t.holderId, 'w')]: { qty: 1, ts: now() } } : null; N.tools[kid(t.id, 't')] = { name: t.name || '', code: t.code || '', qty: Number(t.qty) || 1, ...(h ? { holders: h } : {}) }; });
+  return clone(N);
+}
+
+/* ===================== 3. HISOB-KITOB ===================== */
+const cfg = k => (S.settings || {})[k] ?? defaults().settings[k];
+const isBoss = () => U && U.role !== 'worker';
+const canMoney = () => U && (U.role === 'admin' || (U.role === 'prorab' && cfg('prorabKassa')));
+const worker = id => (S.workers || {})[id];
+const activeWorker = id => { const w = worker(id); return w && !w.deleted ? w : null; };
+const workersOn = () => list(S.workers).filter(w => !w.deleted).sort((a, b) => String(a.name).localeCompare(b.name));
+const nameOf = k => k === 'admin' ? 'Boshliq' : k === 'prorab' ? 'Prorab' : (worker(k) || {}).name || 'O‘chirilgan ishchi';
+const hue = s => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+const ava = (id, n = nameOf(id)) => `<span class="ava" style="--h:${hue(id)}" aria-hidden="true">${esc(n.split(/\s+/).map(x => x[0] || '').join('').slice(0, 2).toUpperCase())}</span>`;
+
+const stavkaFor = h => h < 2 ? 0 : h < 5.5 ? 0.5 : h < 10.5 ? 1 : h < 12.5 ? 1.25 : 1.5;
+const STUCK = 18 * 36e5;                   // 18 soatdan ortiq ochiq qolgan smena — "ketish belgilanmagan"
+
+function dayInfo(date, wid) {
+  const rec = ((S.attendance || {})[date] || {})[wid];
+  const r = { rec, shifts: [], hours: 0, auto: 0, stavka: 0, open: null, missing: false };
+  if (!rec) return r;
+  r.shifts = list(rec.shifts).filter(s => s.in).sort((a, b) => a.in - b.in);
+  const start = at(date, cfg('workStart'));
+  let ms = 0;
+  r.shifts.forEach(s => {
+    let end = s.out;
+    if (!end) {
+      if (now() - s.in < STUCK) { r.open = s; end = now(); }
+      else { r.missing = true; end = Math.max(s.in, at(date, cfg('workEnd'))); }
+    }
+    const from = cfg('clampStart') && s.in < start ? Math.min(start, end) : s.in;
+    ms += Math.max(0, end - from);
+  });
+  r.hours = ms / 36e5;
+  r.auto = stavkaFor(r.hours);
+  r.manual = typeof rec.override === 'number';
+  r.stavka = r.manual ? rec.override : r.auto;
+  return r;
+}
+function openShift(wid) {
+  for (const d of [today(), addDays(today(), -1)]) { const i = dayInfo(d, wid); if (i.open) return { date: d, shift: i.open, info: i }; }
+  return null;
+}
+const workdays = ym => { let n = 0; for (let d = 1; d <= daysIn(ym); d++) if (wday(`${ym}-${pad(d)}`) !== 0) n++; return n; };
+function salaryAt(w, date) {
+  const h = w.salaryHistory || {}, ks = Object.keys(h).sort();
+  let v = null; ks.forEach(k => { if (k <= date) v = h[k]; });
+  return v ?? (ks.length ? h[ks[0]] : w.salary) ?? 0;
+}
+const rateAt = (w, date) => salaryAt(w, date) / workdays(date.slice(0, 7));
+const cMonth = c => c.month || String(c.date || '').slice(0, 7);
+
+function monthStats(wid, ym) {
+  const w = worker(wid) || {}, r = { days: [], stavka: 0, hours: 0, came: 0, earned: 0, avans: 0, jarima: 0, bonus: 0, oylik: 0, ops: [] };
+  Object.keys(S.attendance || {}).filter(d => d.startsWith(ym)).sort().forEach(d => {
+    const i = dayInfo(d, wid); if (!i.rec || (!i.shifts.length && !i.manual)) return;
+    const sum = i.stavka * rateAt(w, d);
+    r.days.push({ date: d, ...i, sum }); r.stavka += i.stavka; r.hours += i.hours; r.earned += sum; if (i.shifts.length || i.stavka) r.came++;
+  });
+  r.ops = list(S.cash).filter(c => c.workerId === wid && cMonth(c) === ym).sort((a, b) => b.ts - a.ts);
+  r.ops.forEach(c => { if (c.type in r) r[c.type] += c.amount; });
+  r.earned = Math.round(r.earned);
+  r.net = r.earned + r.bonus - r.jarima - r.avans - r.oylik;
+  return r;
+}
+const cashSign = t => t === 'kirim' ? 1 : t === 'bonus' || t === 'jarima' ? 0 : -1;
+const CASH = { kirim: ['Kirim', 'g'], chiqim: ['Chiqim', 'r'], avans: ['Avans', 'o'], oylik: ['Oylik', 'b'], bonus: ['Bonus', 'g'], jarima: ['Jarima', 'r'] };
+const STAT = { new: ['Yangi', 'b'], progress: ['Ishda', 'o'], ready: ['Tayyor', 'y'], done: ['Topshirildi', 'g'], cancel: ['Bekor', 'r'] };
+const REQ = { avans: 'Avans', ruxsat: 'Ruxsat', material: 'Material', boshqa: 'Boshqa' };
+const orders = () => list(S.orders).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+const isLive = o => o.status !== 'done' && o.status !== 'cancel';
+const pays = o => list(o.payments).sort((a, b) => a.ts - b.ts);
+const paid = o => pays(o).reduce((s, p) => s + p.amount, 0);
+const mapUrl = o => 'https://www.google.com/maps/search/?api=1&query=' + (o.gps ? `${o.gps.lat},${o.gps.lng}` : encodeURIComponent(o.address || ''));
+
+/* Bildirishnoma: to = 'boss' | ishchi id */
+function note(to, text, view) { const id = uid('n'); return { ['notifications/' + id]: { to, text, view: view || '', from: U.key, ts: now() } }; }
+const forMe = n => n.from !== (U || {}).key && (n.to === U.key || (n.to === 'boss' && isBoss()));
+const myNotes = () => list(S.notifications).filter(forMe).sort((a, b) => b.ts - a.ts);
+const readTs = k => (((S.reads || {})[U.key]) || {})[k] || 0;
+const pair = (a, b) => [a, b].sort().join('__');
+const myChats = () => ['group', ...(isBoss() ? [U.key === 'admin' ? 'prorab' : 'admin', ...workersOn().map(w => w.id)] : ['admin', 'prorab'])].map(p => ({ peer: p, key: p === 'group' ? p : pair(U.key, p) }));
+const msgs = k => list((S.messages || {})[k]).sort((a, b) => a.ts - b.ts);
+const unread = k => msgs(k).filter(m => m.from !== U.key && m.ts > readTs('c_' + k)).length;
+
+/* ===================== 4. MEDIA (rasm, video, ovoz) ===================== */
+let idbP = null;
+const idb = () => idbP = idbP || new Promise((ok, no) => { const r = indexedDB.open('samraf_media', 1); r.onupgradeneeded = () => r.result.createObjectStore('m'); r.onsuccess = () => ok(r.result); r.onerror = no; });
+const idbDo = async (mode, fn) => { try { const d = await idb(); return await new Promise((ok, no) => { const q = fn(d.transaction('m', mode).objectStore('m')); q.onsuccess = () => ok(q.result); q.onerror = no; }); } catch { return null; } };
+const urls = new Map();
+const readData = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob); });
+
+async function uploadMedia(blob, meta, prog) {
+  const id = uid('f'), data = await readData(blob), b64 = data.slice(data.indexOf(',') + 1), size = 2000000, n = Math.ceil(b64.length / size);
+  for (let i = 0; i < n; i++) {
+    let ok = false;
+    for (let t = 0; t < 3 && !ok; t++) {
+      try { ok = (await http(`${DB_ROOT}/samrafMedia/${id}/chunks/c${i}.json?print=silent`, { method: 'PUT', body: JSON.stringify(b64.slice(i * size, (i + 1) * size)) }, 120000)).ok; } catch { /* qayta uriniladi */ }
+      if (!ok) await sleep(900);
+    }
+    if (!ok) throw new Error('upload');
+    prog((i + 1) / (n + 0.2));
+  }
+  const r = await http(`${DB_ROOT}/samrafMedia/${id}/info.json?print=silent`, { method: 'PUT', body: JSON.stringify({ type: blob.type || meta.type, n, ts: now(), thumb: meta.thumb || null }) }, 30000);
+  if (!r.ok) throw new Error('upload');
+  prog(1);
+  idbDo('readwrite', s => s.put(blob, id));
+  return id;
+}
+async function mediaUrl(id) {
+  if (urls.has(id)) return urls.get(id);
+  let blob = await idbDo('readonly', s => s.get(id));
+  if (!blob) {
+    const r = await http(`${DB_ROOT}/samrafMedia/${id}.json`, {}, 180000), d = await r.json();
+    if (!d || !d.chunks) throw new Error('yo‘q');
+    const parts = Array.from({ length: d.info.n }, (_, i) => { const s = atob(d.chunks['c' + i]), u = new Uint8Array(s.length); for (let j = 0; j < s.length; j++) u[j] = s.charCodeAt(j); return u; });
+    blob = new Blob(parts, { type: d.info.type });
+    idbDo('readwrite', s => s.put(blob, id));
+  }
+  const u = URL.createObjectURL(blob); urls.set(id, u); return u;
+}
+const thumbs = new Map();
+const io = 'IntersectionObserver' in window ? new IntersectionObserver(es2 => es2.forEach(e => { if (e.isIntersecting) { io.unobserve(e.target); fillMedia(e.target); } }), { rootMargin: '200px' }) : null;
+async function fillMedia(el) {
+  const id = el.dataset.id, kind = el.dataset.kind;
+  try {
+    let src;
+    if (kind === 'image') src = await mediaUrl(id);
+    else { if (!thumbs.has(id)) thumbs.set(id, await (await http(`${DB_ROOT}/samrafMedia/${id}/info/thumb.json`)).json()); src = thumbs.get(id); }
+    if (src && /^(blob:|data:image\/)/.test(src)) { const im = new Image(); im.src = src; im.alt = kind === 'image' ? 'Yuborilgan rasm' : ''; el.prepend(im); }
+  } catch { el.insertAdjacentHTML('beforeend', '<p class="small mut" style="padding:16px">Media ochilmadi</p>'); }
+}
+function hydrate(root) { $$('.media[data-id]:not([data-h])', root).forEach(el => { el.dataset.h = 1; io ? io.observe(el) : fillMedia(el); }); }
+function mediaHtml(m) {
+  if (!m.media) return '';
+  if (m.kind === 'audio') return `<div class="voice"><button class="ibtn" data-act="playVoice" data-id="${esc(m.media)}" aria-label="Ovozli xabarni eshitish">${ic('play')}</button><div class="bar"><i style="width:0"></i></div><span class="small num">${mmss(m.dur || 0)}</span></div>`;
+  const ratio = m.w && m.h ? `style="aspect-ratio:${Math.max(.7, Math.min(2, m.w / m.h)).toFixed(3)}"` : '';
+  return `<button class="media" ${ratio} data-act="openMedia" data-id="${esc(m.media)}" data-kind="${esc(m.kind)}" aria-label="${m.kind === 'video' ? 'Videoni ochish' : 'Rasmni ochish'}">${m.kind === 'video' ? `<span class="play">${ic('play')}</span>` : ''}</button>`;
+}
+async function shrinkImage(file) {
+  const u = URL.createObjectURL(file), im = new Image();
+  await new Promise((ok, no) => { im.onload = ok; im.onerror = no; im.src = u; });
+  const k = Math.min(1, 1500 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+  c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+  c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+  return { blob: await new Promise(r => c.toBlob(r, 'image/jpeg', .8)), w: c.width, h: c.height };
+}
+function videoMeta(file) {
+  return new Promise(ok => {
+    const v = document.createElement('video'), u = URL.createObjectURL(file), out = { w: 0, h: 0, dur: 0, thumb: '' };
+    const end = () => { clearTimeout(t); URL.revokeObjectURL(u); ok(out); }, t = setTimeout(end, 5000);
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.onloadeddata = () => { out.w = v.videoWidth; out.h = v.videoHeight; out.dur = isFinite(v.duration) ? v.duration : 0; v.currentTime = Math.min(.4, out.dur / 2 || 0); };
+    v.onseeked = () => { try { const c = document.createElement('canvas'), k = 360 / Math.max(v.videoWidth, v.videoHeight); c.width = v.videoWidth * k; c.height = v.videoHeight * k; c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); out.thumb = c.toDataURL('image/jpeg', .6); } catch { /* muqovasiz */ } end(); };
+    v.onerror = end; v.src = u;
+  });
+}
+
+let P = null;                              // oldindan ko'rish: {blob, kind, target,...}
+let pickTarget = null;
+function pickMedia(kind, target) { pickTarget = { kind, target }; const f = $('#fileInput'); f.value = ''; f.accept = kind === 'image' ? 'image/*' : kind === 'video' ? 'video/*' : 'image/*,video/*'; f.click(); }
+$('#fileInput').addEventListener('change', async e => {
+  const file = e.target.files[0]; if (!file || !pickTarget) return;
+  const kind = file.type.startsWith('video') ? 'video' : 'image';
+  if (kind === 'video' && file.size > 12 * 1024 * 1024) return toast(`Video ${(file.size / 1048576).toFixed(0)} MB. 12 MB gacha bo‘lsin — qisqaroq oling.`, 'err');
+  try {
+    if (kind === 'image') openPreview({ kind, target: pickTarget.target, ...(await shrinkImage(file)) });
+    else openPreview({ kind, target: pickTarget.target, blob: file, ...(await videoMeta(file)) });
+  } catch { toast('Bu rasm ochilmadi, boshqasini tanlang', 'err'); }
+});
+function openPreview(p) {
+  P = { ...p, url: URL.createObjectURL(p.blob) };
+  $('#previewTitle').textContent = p.target.type === 'report' ? 'Atchotni tekshiring' : p.kind === 'audio' ? 'Ovozli xabarni eshiting' : 'Yuborishdan oldin ko‘ring';
+  $('#previewBox').innerHTML = p.kind === 'image' ? `<img src="${P.url}" alt="Yuboriladigan rasm">` : p.kind === 'video' ? `<video src="${P.url}" controls playsinline></video>` : `<audio src="${P.url}" controls></audio>`;
+  $('#previewText').value = ''; $('#previewErr').hidden = true; $('#previewProg').hidden = true;
+  $('#previewText').placeholder = p.target.type === 'report' ? 'Bugun nima ish qildingiz?' : 'Izoh yozish shart emas';
+  openSheet('sh-preview');
+}
+function dropPreview() { if (P) URL.revokeObjectURL(P.url); P = null; $('#previewBox').innerHTML = ''; }
+async function sendPreview() {
+  if (!P || P.busy) return;
+  P.busy = true; const p = P, btn = $('#previewSendBtn'), bar = $('#previewProg'), text = $('#previewText').value.trim();
+  btn.classList.add('busy'); $('#previewErr').hidden = true; bar.hidden = false; bar.firstElementChild.style.width = '6%';
+  try {
+    const media = await uploadMedia(p.blob, p, k => { bar.firstElementChild.style.width = Math.max(6, k * 100) + '%'; });
+    const base = { kind: p.kind, media, text, w: p.w || 0, h: p.h || 0, dur: Math.round(p.dur || 0) };
+    if (p.target.type === 'report') {
+      const o = (S.orders || {})[p.target.orderId] || {};
+      commit({ ['reports/' + uid('r')]: { ...base, orderId: p.target.orderId || '', from: U.key, ts: now() }, ...msgPatch('group', { ...base, report: o.title || 'Kunlik ish' }), ...note('boss', `${U.name} atchot yubordi: ${o.title || 'kunlik ish'}`, 'atchot') });
+      toast('Atchot boshliqqa yuborildi');
+    } else { commit(msgPatch(p.target.chat, { ...base, ...(p.target.reply ? { reply: p.target.reply } : {}) })); setReply(null); }
+    p.busy = false; closeSheet('sh-preview'); scrollChat(true);
+  } catch { p.busy = false; $('#previewErr').textContent = 'Yuborilmadi. Internetni tekshirib, qayta bosing.'; $('#previewErr').hidden = false; bar.hidden = true; }
+  btn.classList.remove('busy');
+}
+
+/* ===================== 5. INTERFEYS ASOSI ===================== */
+let actx = null;
+const audio = () => { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); return actx; } catch { return null; } };
+addEventListener('pointerdown', audio, { once: true });
+function chime(kind = 'msg') {
+  const a = audio(); if (!a || a.state !== 'running') return;
+  const seq = { msg: [880, 1175], ok: [660, 990], alarm: [740, 988, 740, 988, 1318] }[kind];
+  seq.forEach((f, i) => { const o = a.createOscillator(), g = a.createGain(), t = a.currentTime + i * .15; o.frequency.value = f; o.type = kind === 'alarm' ? 'triangle' : 'sine'; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(kind === 'alarm' ? .35 : .16, t + .02); g.gain.exponentialRampToValueAtTime(.001, t + .3); o.connect(g).connect(a.destination); o.start(t); o.stop(t + .32); });
+}
+let toastT = 0;
+function toast(text, cls = '') { const t = $('#toast'); t.textContent = text; t.className = 'toast on ' + cls; clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), cls === 'err' ? 5000 : 3200); }
+
+/* ---------- modal oynalar ---------- */
+let stackZ = 50, guard = false;
+const openSheets = () => $$('.sheet').filter(s => !s.hidden).sort((a, b) => a.style.zIndex - b.style.zIndex);
+function openSheet(id) {
+  const s = $('#' + id); s.hidden = false; s.style.zIndex = ++stackZ;
+  if (!guard) { history.pushState({ g: 1 }, ''); guard = true; }
+  $('.sheet-b', s)?.scrollTo(0, 0);
+  document.body.style.overflow = 'hidden';
+}
+function closeSheet(id) {
+  const all = openSheets(), s = id ? $('#' + id) : all[all.length - 1]; if (!s || s.hidden) return;
+  if (s.id === 'sh-preview') { if (P && P.busy) return; dropPreview(); }
+  if (s.id === 'sh-zoom') $('#zoomBox').innerHTML = '';
+  if (s.id === 'sh-dyn') dyn = null;
+  s.hidden = true;
+  if (!openSheets().length) { document.body.style.overflow = ''; stackZ = 50; }
+}
+addEventListener('popstate', () => {
+  guard = false;
+  if (openSheets().length) { closeSheet(); if (openSheets().length) { history.pushState({ g: 1 }, ''); guard = true; } }
+  else if (U && !tabs().some(t => t.id === view)) go(tabs()[tabs().length - 1].id);
+});
+addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+$('#sheets').addEventListener('click', e => { if (e.target.classList.contains('sheet') && !e.target.classList.contains('center') && e.target.id !== 'sh-preview' && !$('form.panel', e.target)) closeSheet(e.target.id); });
+let dyn = null;
+function openDyn(title, fn) { dyn = { title, fn }; drawDyn(); openSheet('sh-dyn'); }
+function drawDyn() { if (!dyn) return; const h = dyn.fn(); if (h === null) return closeSheet('sh-dyn'); $('#dynTitle').textContent = typeof dyn.title === 'function' ? dyn.title() : dyn.title; put($('#dynBody'), h); }
+let confirmFn = null;
+function ask(text, yes, fn) { $('#confirmText').textContent = text; $('#confirmYes').textContent = yes; confirmFn = fn; openSheet('sh-confirm'); }
+
+function put(el, html) { if (el._h === html) return; el._h = html; el.innerHTML = html; hydrate(el); }
+
+/* ---------- bo'limlar ---------- */
+const TITLES = { davomat: 'Davomat', zakaz: 'Zakazlar', kassa: 'Kassa va hisob', menyu: 'Menyu', xarita: 'Manzil va GPS', qolda: 'Qo‘lda davomat', zayavka: 'Zayavkalar', atchot: 'Atchotlar', instrument: 'Instrumentlar', ombor: 'Ombor', ishchilar: 'Ishchilar', sozlama: 'Sozlamalar', chat: 'Chat', bugun: '', kalendar: 'Kalendarim', ishlar: 'Ishlarim', men: 'Hisobim' };
+const V = { date: today(), ym: today().slice(0, 7), kYm: today().slice(0, 7), wYm: today().slice(0, 7), wDate: today(), orderTab: 'live', reqTab: 'pending', chat: 'group' };
+const tabs = () => isBoss()
+  ? [{ id: 'davomat', t: 'Davomat', i: 'calendar-days' }, { id: 'zakaz', t: 'Zakazlar', i: 'clipboard-list' }, { id: 'chat', t: 'Chat', i: 'message-circle' }, canMoney() ? { id: 'kassa', t: 'Kassa', i: 'wallet' } : { id: 'zayavka', t: 'Zayavka', i: 'inbox' }, { id: 'menyu', t: 'Menyu', i: 'layout-grid' }]
+  : [{ id: 'bugun', t: 'Bugun', i: 'hammer' }, { id: 'kalendar', t: 'Kalendar', i: 'calendar-days' }, { id: 'ishlar', t: 'Ishlar', i: 'clipboard-list' }, { id: 'chat', t: 'Chat', i: 'message-circle' }, { id: 'men', t: 'Hisobim', i: 'wallet' }];
+
+function go(id) {
+  if (!TITLES.hasOwnProperty(id)) return;
+  const same = view === id; view = id;
+  $$('.view').forEach(v => { const on = v.id === 'v-' + id; v.classList.toggle('on', on); v.classList.toggle('enter', on && !same); });
+  document.body.classList.toggle('chatting', id === 'chat');
+  $('#backBtn').hidden = tabs().some(t => t.id === id);
+  if (!same) scrollTo(0, 0);
+  if (!tabs().some(t => t.id === id) && !guard) { history.pushState({ g: 1 }, ''); guard = true; }
+  if (id === 'sozlama') fillSettings();
+  if (id === 'chat') { drawnChat = ''; }
+  id === 'bugun' ? gpsStart() : gpsStop();
+  render(true);
+  if (id === 'chat') scrollChat(true);
+}
+let rq = 0;
+function render(nowFlag) { if (nowFlag === true) { cancelAnimationFrame(rq); rq = 0; return draw(); } if (!rq) rq = requestAnimationFrame(() => { rq = 0; draw(); }); }
+function draw() {
+  if (!U) return;
+  const el = $('#v-' + view); if (!el) return;
+  $('#topTitle').textContent = view === 'bugun' ? `Salom, ${U.name.split(' ')[0]}!` : TITLES[view];
+  $('#topSub').textContent = view === 'chat' ? '' : dFull(today());
+  drawDock();
+  const f = document.activeElement;
+  if (!(el.contains(f) && /INPUT|SELECT|TEXTAREA/.test(f.tagName)) || view === 'chat') VIEWS[view] && VIEWS[view](el);
+  const nn = myNotes().filter(n => n.ts > readTs('notif')).length, b = $('#bellBadge'); b.hidden = !nn; b.textContent = nn > 99 ? '99+' : nn;
+  drawDyn();
+}
+const empty = (i, t, s, btn = '') => `<div class="card empty">${ic(i)}<b>${t}</b>${s}${btn ? '<br>' + btn : ''}</div>`;
+/* chat uchun: faqat o'zgargan xabarlar qayta chiziladi (rasm va ovoz uzilib qolmaydi) */
+function putList(el, items) {
+  const have = new Map([...el.children].map(c => [c.dataset.k, c])); let prev = null;
+  items.forEach(({ k, html }) => {
+    let c = have.get(k);
+    if (!c || c._h !== html) { const t = document.createElement('template'); t.innerHTML = html; const n = t.content.firstElementChild; n.dataset.k = k; n._h = html; if (c) c.remove(); c = n; }
+    have.delete(k);
+    const ref = prev ? prev.nextSibling : el.firstChild; if (ref !== c) el.insertBefore(c, ref); prev = c;
+  });
+  have.forEach(c => c.remove()); hydrate(el);
+}
+const monthBar = (ym, act, sub = '') => `<div class="month"><button class="ibtn" data-act="${act}" data-n="-1" aria-label="Oldingi oy">${ic('chevron-left')}</button><div style="text-align:center"><b>${mName(ym)}</b>${sub ? `<div class="mut small">${sub}</div>` : ''}</div><button class="ibtn" data-act="${act}" data-n="1" aria-label="Keyingi oy">${ic('chevron-right')}</button></div>`;
+const calHead = WD.map(d => `<span class="wd">${d}</span>`).join('');
+const calPad = ym => '<span></span>'.repeat((wday(ym + '-01') + 6) % 7);
+const VIEWS = {};
+
+/* ===================== 6. BOSHLIQ / PRORAB OYNALARI ===================== */
+const planOf = (d, w) => ((S.plans || {})[d] || {})[w];
+const shiftText = i => i.shifts.map(s => `${hm(s.in)}–${s.out ? hm(s.out) : i.open === s ? 'hozir' : '?'}`).join(', ');
+
+VIEWS.davomat = el => {
+  const ws = workersOn(), t = today(), d = V.date, ym = V.ym;
+  const inNow = ws.filter(w => openShift(w.id)).length, came = ws.filter(w => dayInfo(t, w.id).shifts.length).length;
+  const pend = list(S.requests).filter(r => r.status === 'pending').length;
+  let cells = '';
+  for (let n = 1; n <= daysIn(ym); n++) {
+    const k = `${ym}-${pad(n)}`, c = Object.keys((S.attendance || {})[k] || {}).filter(w => { const i = dayInfo(k, w); return i.shifts.length || i.stavka > 0; }).length;
+    cells += `<button data-act="calDay" data-d="${k}" class="${c ? (c >= ws.length ? 'full' : 'came') : ''} ${wday(k) === 0 ? 'sun' : ''} ${k > t ? 'fut' : ''} ${k === t ? 'today' : ''} ${k === d ? 'sel' : ''}" aria-label="${dName(k)}, ${c} ishchi">${n}<small>${c || ''}</small></button>`;
+  }
+  const shown = list(S.workers).filter(w => !w.deleted || dayInfo(d, w.id).rec).sort((a, b) => a.name.localeCompare(b.name));
+  const under = shown.filter(w => { const i = dayInfo(d, w.id); return i.shifts.length && !i.open && i.hours < 2 && i.stavka > 0; });
+  const rows = shown.map(w => {
+    const i = dayInfo(d, w.id), p = planOf(d, w.id), past = d < t;
+    const st = i.open ? '<span class="tag g">Ishda</span>' : i.missing ? '<span class="tag y">Ketish belgilanmagan</span>' : i.shifts.length ? '' : p ? (p.v === 'yes' ? '<span class="tag b">Chiqaman</span>' : `<span class="tag r">Chiqmayman</span>`) : past ? '<span class="tag">Kelmagan</span>' : '<span class="tag">Javob yo‘q</span>';
+    return `<button class="card" data-act="openDay" data-w="${w.id}" data-d="${d}"><div class="row">${ava(w.id)}<div class="grow"><div class="t ellip" style="font-weight:600">${esc(w.name)}</div><div class="mut small">${i.shifts.length ? `<span class="num">${shiftText(i)}</span>` : p && p.reason ? esc(p.reason) : esc(w.position || 'Ishchi')}</div>${st ? `<div style="margin-top:5px">${st}</div>` : ''}</div>${i.shifts.length || i.manual ? `<div class="stv-b ${i.stavka >= 1 ? 'ok' : ''}">${i.stavka} kun<small>${hText(i.hours)}${i.manual ? ', qo‘lda' : ''}</small></div>` : ''}</div></button>`;
+  }).join('');
+  put(el, `
+    ${!S.workplace ? `<div class="card alert"><h3 style="margin-bottom:4px">Avval ish joyini belgilang</h3><p class="mut" style="margin-bottom:12px">Usiz ishchilar “Ishga keldim” tugmasini bosa olmaydi.</p><button class="btn hot" data-act="pickWorkplace">${ic('map-pin')}<span>Ish joyini belgilash</span></button></div>` : ''}
+    <div class="card"><div class="row between"><div><div class="hero-num">${inNow}<span class="mut" style="font-size:19px"> / ${ws.length}</span></div><div class="mut">hozir ishda</div></div><div style="text-align:right"><div class="num" style="font-weight:600">${came} kishi keldi</div><div class="mut small">bugun</div></div></div><div class="bar" style="margin-top:12px"><i style="width:${ws.length ? inNow / ws.length * 100 : 0}%"></i></div></div>
+    ${pend ? `<button class="card alert" data-act="go" data-v="zayavka"><div class="row">${ic('inbox')}<b class="grow">${pend} ta zayavka javob kutmoqda</b>${ic('chevron-right')}</div></button>` : ''}
+    <div class="quick">
+      <button data-act="newOrder"><span class="o">${ic('plus')}</span>Yangi zakaz</button>
+      <button data-act="go" data-v="xarita"><span class="o">${ic('map-pin')}</span>Ish joyi</button>
+      <button data-act="newWorker"><span class="o">${ic('user')}</span>Ishchi qo‘shish</button>
+      <button data-act="newManual"><span class="o">${ic('clock-plus')}</span>Qo‘lda davomat</button>
+    </div>
+    <div class="card">${monthBar(ym, 'calMonth', `${workdays(ym)} ish kuni, yakshanbasiz`)}<div class="cal" style="margin-top:12px">${calHead}${calPad(ym)}${cells}</div>
+      <div class="legend"><span><i style="background:rgba(91,214,150,.5)"></i>Hamma keldi</span><span><i style="background:rgba(255,138,60,.6)"></i>Qisman</span><span>Raqam — kelganlar soni</span></div></div>
+    <div class="sec"><h2>${d === t ? 'Bugun' : dFull(d)}</h2>${d !== t ? '<button class="btn mini" data-act="calToday">Bugunga</button>' : ''}</div>
+    ${under.length ? `<button class="btn" data-act="zeroUnder" data-d="${d}">2 soatga yetmaganlarni 0 kun qilish (${under.length})</button>` : ''}
+    ${rows || empty('users', 'Hali ishchi yo‘q', 'Birinchi ishchini qo‘shing, login va paroli tayyor bo‘ladi.', '<button class="btn hot" data-act="newWorker">Ishchi qo‘shish</button>')}`);
+};
+
+function daySheet(wid, date) {
+  openDyn(() => nameOf(wid), () => {
+    const i = dayInfo(date, wid), p = planOf(date, wid), w = worker(wid); if (!w) return null;
+    const cur = i.manual ? i.stavka : 'auto';
+    return `<p class="mut">${dFull(date)}${p ? ` — ${p.v === 'yes' ? 'chiqaman degan' : 'chiqmayman degan' + (p.reason ? ': ' + esc(p.reason) : '')}` : ''}</p>
+    <div class="card"><div class="stats"><div class="stat"><b>${i.stavka} kun</b><span>stavka</span></div><div class="stat"><b>${hText(i.hours)}</b><span>ishlagan</span></div>${canMoney() ? `<div class="stat"><b>${money(i.stavka * rateAt(w, date))}</b><span>so‘m</span></div>` : ''}</div></div>
+    ${i.shifts.length ? `<div class="card">${i.shifts.map((s, n) => `<div class="li"><div class="grow"><div class="t num">${n + 1}-smena: ${hm(s.in)} – ${s.out ? hm(s.out) : i.open === s ? 'hozir ishda' : 'belgilanmagan'}</div><div class="mut small">${esc(s.place || (s.manual ? 'Qo‘lda kiritilgan' : ''))}${s.note ? ' — ' + esc(s.note) : ''}${s.far ? `<span class="warn"> Ketishda ${distText(s.far)} uzoqda bosgan</span>` : ''}</div></div>${!s.out ? `<button class="btn mini" data-act="bossClose" data-w="${wid}" data-d="${date}" data-id="${s.id}">Yopish</button>` : ''}<button class="ibtn" data-act="delShift" data-w="${wid}" data-d="${date}" data-id="${s.id}" aria-label="Smenani o‘chirish">${ic('trash-2')}</button></div>`).join('')}</div>` : '<p class="mut">Bu kuni kelish belgilanmagan.</p>'}
+    <div class="field"><span>Stavkani o‘zingiz belgilang</span><div class="chips">${['auto', 0, .25, .5, 1, 1.25, 1.5].map(v => `<button class="chip ${v === cur ? 'on' : ''}" data-act="setStavka" data-w="${wid}" data-d="${date}" data-v="${v}">${v === 'auto' ? `Avto (${i.auto})` : v + ' kun'}</button>`).join('')}</div></div>
+    ${i.shifts.length && i.hours < 2 && i.stavka > 0 ? `<button class="btn danger" data-act="setStavka" data-w="${wid}" data-d="${date}" data-v="0">2 soatga yetmadi: 0 kun qilish</button>` : ''}
+    <button class="btn" data-act="newManual" data-w="${wid}" data-d="${date}">${ic('clock-plus')}<span>Vaqtni qo‘lda kiritish</span></button>`;
+  });
+}
+
+VIEWS.qolda = el => {
+  const rows = [];
+  Object.keys(S.attendance || {}).forEach(d => Object.keys(S.attendance[d] || {}).forEach(w => dayInfo(d, w).shifts.filter(s => s.manual).forEach(s => rows.push({ d, w, s }))));
+  rows.sort((a, b) => (b.s.ts || 0) - (a.s.ts || 0));
+  put(el, `<button class="btn hot big" data-act="newManual">${ic('clock-plus')}<span>Vaqt kiritish</span></button><div class="sec"><h2>Kiritilganlar tarixi</h2></div>
+  ${rows.length ? `<div class="card">${rows.slice(0, 80).map(r => `<div class="li">${ava(r.w)}<div class="grow"><div class="t ellip">${esc(nameOf(r.w))}</div><div class="mut small num">${dName(r.d)}, ${hm(r.s.in)}–${r.s.out ? hm(r.s.out) : '?'}</div><div class="mut small">${esc(nameOf(r.s.by))} kiritgan${r.s.note ? ': ' + esc(r.s.note) : ''}</div></div><button class="ibtn" data-act="delShift" data-w="${r.w}" data-d="${r.d}" data-id="${r.s.id}" aria-label="O‘chirish">${ic('trash-2')}</button></div>`).join('')}</div>` : empty('clock-plus', 'Hali yozuv yo‘q', 'Telefoni o‘chib qolgan ishchining vaqtini shu yerda kiritasiz.')}`);
+};
+
+const orderCard = o => {
+  const p = paid(o), late = isLive(o) && o.deadline && o.deadline < today(), [st, c] = STAT[o.status] || STAT.new, left = o.total - p;
+  return `<button class="card" data-act="openOrder" data-id="${o.id}"><div class="row between" style="align-items:flex-start"><div class="grow"><h3 class="break">${esc(o.title)}</h3><p class="mut small">${isBoss() ? esc(o.client || '') : esc(o.address || '')}</p></div><span class="tag ${c}">${st}</span></div>
+  ${canMoney() ? `<div class="bar" style="margin:12px 0 8px"><i style="width:${o.total ? Math.min(100, p / o.total * 100) : 0}%"></i></div><div class="row between small"><span class="mut">Olindi ${som(p)}</span><b class="${left > 0 ? '' : 'ok'}">${left > 0 ? 'Qoldi ' + som(left) : 'To‘liq to‘langan'}</b></div>` : ''}
+  <div class="row wrap small mut" style="margin-top:8px;gap:4px 12px">${o.deadline ? `<span class="${late ? 'bad' : ''}">${late ? 'Muddati o‘tdi: ' : 'Muddat: '}${dName(o.deadline)}</span>` : ''}${isBoss() ? `<span>${Object.keys(o.workers || {}).filter(worker).map(w => esc(nameOf(w).split(' ')[0])).join(', ') || 'Ishchi biriktirilmagan'}</span>` : ''}</div></button>`;
+};
+VIEWS.zakaz = el => {
+  const all = orders(), live = all.filter(isLive), done = all.filter(o => !isLive(o)), cur = V.orderTab === 'live' ? live : done, debt = all.filter(o => o.status !== 'cancel').reduce((s, o) => s + Math.max(0, o.total - paid(o)), 0);
+  put(el, `<button class="btn hot big" data-act="newOrder">${ic('plus')}<span>Yangi zakaz</span></button>
+  ${canMoney() && debt ? `<div class="card row between"><span class="mut">Mijozlardan olinadigan pul</span><b style="font-size:18px">${som(debt)}</b></div>` : ''}
+  <div class="seg"><button class="${V.orderTab === 'live' ? 'on' : ''}" data-act="orderTab" data-v="live">Faol (${live.length})</button><button class="${V.orderTab !== 'live' ? 'on' : ''}" data-act="orderTab" data-v="done">Yopilgan (${done.length})</button></div>
+  ${cur.map(orderCard).join('') || (V.orderTab === 'live' ? empty('clipboard-list', 'Faol zakaz yo‘q', 'Yangi zakaz qo‘shsangiz, biriktirilgan ishchilarga xabar boradi.') : empty('clipboard-list', 'Yopilgan zakaz yo‘q', 'Topshirilgan zakazlar shu yerda saqlanadi.'))}
+  <button class="card" data-act="go" data-v="ombor"><div class="row">${ic('package')}<b class="grow">Ombor: materiallar qoldig‘i</b>${ic('chevron-right')}</div></button>`);
+};
+const reportCard = (r, withOrder) => `<div class="card">${mediaHtml(r)}<div class="row" style="margin-top:8px">${ava(r.from)}<div class="grow"><b>${esc(nameOf(r.from))}</b><div class="mut small">${dName(dkey(r.ts))}, ${hm(r.ts)}${withOrder && r.orderId && (S.orders || {})[r.orderId] ? ' — ' + esc(S.orders[r.orderId].title) : ''}</div></div>${isBoss() || r.from === U.key ? `<button class="ibtn plain" data-act="delReport" data-id="${r.id}" aria-label="Atchotni o‘chirish">${ic('trash-2')}</button>` : ''}</div>${r.text ? `<p class="break" style="margin-top:8px">${esc(r.text)}</p>` : ''}</div>`;
+
+function orderSheet(id) {
+  openDyn(() => ((S.orders || {})[id] || {}).title || '', () => {
+    const o = (S.orders || {})[id]; if (!o) return null; o.id = id;
+    const reps = list(S.reports).filter(r => r.orderId === id).sort((a, b) => b.ts - a.ts), p = paid(o), ps = pays(o);
+    const loc = o.gps || o.address ? `<a class="btn grow" href="${mapUrl(o)}" target="_blank" rel="noopener">${ic('navigation')}<span>Yo‘l ko‘rsatish</span></a>` : '';
+    const tel = o.phone ? `<a class="btn grow" href="tel:${esc(o.phone.replace(/[^\d+]/g, ''))}">${ic('phone')}<span>Qo‘ng‘iroq</span></a>` : '';
+    const info = `<div class="card">${o.client ? `<div class="kv"><span>Mijoz</span><span>${esc(o.client)}</span></div>` : ''}${o.phone ? `<div class="kv"><span>Telefon</span><span class="num">${esc(o.phone)}</span></div>` : ''}${o.address ? `<div class="kv"><span>Manzil</span><span>${esc(o.address)}</span></div>` : ''}${o.deadline ? `<div class="kv"><span>Muddat</span><span>${dFull(o.deadline)}</span></div>` : ''}${isBoss() ? `<div class="kv"><span>Ishchilar</span><span>${Object.keys(o.workers || {}).filter(worker).map(w => esc(nameOf(w))).join(', ') || 'Yo‘q'}</span></div>` : ''}</div>${o.note ? `<div class="card"><h3>Nima qilish kerak</h3><p class="break">${esc(o.note)}</p></div>` : ''}${loc || tel ? `<div class="row">${loc}${tel}</div>` : ''}`;
+    const repHtml = `<div class="sec"><h3>Atchotlar</h3><span class="mut small">${reps.length} ta</span></div>${reps.map(r => reportCard(r)).join('') || '<p class="mut">Hali rasm yoki video yuborilmagan.</p>'}`;
+    if (!isBoss()) return `${info}
+      <button class="btn hot big" data-act="report" data-id="${id}">${ic('camera')}<span>Rasm yoki video atchot</span></button>
+      ${o.status === 'new' ? `<button class="btn big" data-act="orderStatus" data-id="${id}" data-v="progress">Ishni boshladim</button>` : o.status === 'progress' ? `<button class="btn okb big" data-act="orderStatus" data-id="${id}" data-v="ready">${ic('check')}<span>Ish tayyor bo‘ldi</span></button>` : ''}${repHtml}`;
+    return `<div class="seg">${Object.entries(STAT).map(([k, v]) => `<button class="${o.status === k ? 'on' : ''}" data-act="orderStatus" data-id="${id}" data-v="${k}">${v[0]}</button>`).join('')}</div>
+      ${canMoney() ? `<div class="card"><div class="stats"><div class="stat"><b>${money(o.total)}</b><span>kelishilgan</span></div><div class="stat"><b class="ok">${money(p)}</b><span>olindi</span></div><div class="stat"><b>${money(o.total - p)}</b><span>qoldi</span></div></div><div class="bar" style="margin:12px 0 6px"><i style="width:${o.total ? Math.min(100, p / o.total * 100) : 0}%"></i></div>${ps.map((x, n) => `<div class="li"><div class="grow"><div class="t">${n + 1}-avans: ${som(x.amount)}</div><div class="mut small">${dName(x.date)}${x.note ? ', ' + esc(x.note) : ''}</div></div><button class="ibtn plain" data-act="delPay" data-id="${id}" data-p="${x.id}" aria-label="To‘lovni o‘chirish">${ic('trash-2')}</button></div>`).join('')}<div class="row" style="margin-top:10px"><button class="btn hot grow" data-act="newPay" data-id="${id}">${ic('plus')}<span>Avans olish</span></button><button class="btn grow" data-act="receipt" data-id="${id}">${ic('receipt')}<span>Chek</span></button></div></div>` : ''}
+      ${info}<div class="row"><button class="btn grow" data-act="editOrder" data-id="${id}">${ic('pencil')}<span>Tahrirlash</span></button><button class="btn danger" data-act="delOrder" data-id="${id}">${ic('trash-2')}<span>O‘chirish</span></button></div>${repHtml}`;
+  });
+}
+
+function chart7() {
+  const days = Array.from({ length: 7 }, (_, i) => addDays(today(), i - 6)), C = list(S.cash);
+  const D = days.map(d => { const c = C.filter(x => x.date === d); return { d, i: c.filter(x => x.type === 'kirim').reduce((s, x) => s + x.amount, 0), o: c.filter(x => cashSign(x.type) < 0).reduce((s, x) => s + x.amount, 0) }; });
+  const raw = Math.max(...D.map(x => Math.max(x.i, x.o))); if (!raw) return '<p class="mut">Oxirgi 7 kunda kirim-chiqim yo‘q.</p>';
+  const p10 = 10 ** Math.floor(Math.log10(raw)), max = [1, 2, 2.5, 5, 10].map(k => k * p10).find(v => v >= raw), H = 120, W = 340, L = 38, cw = (W - L) / 7;
+  const sh = n => n >= 1e9 ? +(n / 1e9).toFixed(1) + ' mlrd' : n >= 1e6 ? +(n / 1e6).toFixed(1) + ' mln' : n >= 1e3 ? +(n / 1e3).toFixed(0) + ' ming' : n;
+  const bar = (x, v, col) => { const h = v / max * H; if (!v) return ''; const r = Math.min(4, h), y = H - h; return `<path fill="${col}" d="M${x} ${H}V${y + r}q0-${r} ${r}-${r}h${12 - 2 * r}q${r} 0 ${r} ${r}V${H}z"/>`; };
+  const tip = D[6];
+  return `<div class="chart"><div class="legend" style="margin:0 0 12px"><span><i style="background:var(--in)"></i>Kirim</span><span><i style="background:var(--out)"></i>Chiqim</span></div>
+  <svg viewBox="0 -8 ${W} ${H + 30}" role="img" aria-label="Oxirgi 7 kun kirim va chiqim">${[0, .5, 1].map(k => `<line x1="${L}" x2="${W}" y1="${H - k * H}" y2="${H - k * H}" stroke="rgba(255,255,255,${k ? .08 : .22})"/><text x="0" y="${H - k * H + 4}" font-size="10">${k ? sh(max * k).toString().replace(' mln', 'mln').replace(' ming', 'k').replace(' mlrd', 'mlrd') : 0}</text>`).join('')}
+  ${D.map((x, n) => { const cx = L + n * cw + cw / 2; return `<rect class="hit ${n === 6 ? 'on' : ''}" x="${L + n * cw}" y="-8" width="${cw}" height="${H + 30}" rx="8" data-act="barTip" data-t="${esc(dName(x.d))}|${x.i}|${x.o}"/><g pointer-events="none">${bar(cx - 13, x.i, 'var(--in)')}${bar(cx + 1, x.o, 'var(--out)')}<text x="${cx}" y="${H + 16}" text-anchor="middle">${WD[(wday(x.d) + 6) % 7]}</text></g>`; }).join('')}</svg>
+  <p class="tip" id="barTip">${tipText(dName(tip.d), tip.i, tip.o)}</p></div>
+  <details class="tbl"><summary>Jadval ko‘rinishi</summary><table><tr><th>Kun</th><th class="n">Kirim</th><th class="n">Chiqim</th></tr>${D.map(x => `<tr><td>${dName(x.d)}</td><td class="n">${money(x.i)}</td><td class="n">${money(x.o)}</td></tr>`).join('')}</table></details>`;
+}
+const tipText = (d, i, o) => `<b>${d}</b>: kirim ${som(i)}, chiqim ${som(o)}`;
+
+const cashRow = c => `<div class="li"><div class="grow"><div class="row" style="gap:8px"><span class="tag ${CASH[c.type][1]}">${CASH[c.type][0]}</span><span class="mut small">${dName(c.date)}</span></div><div class="break" style="margin-top:4px">${esc([c.workerId ? nameOf(c.workerId) : '', c.note].filter(Boolean).join(' — ') || 'Izohsiz')}</div></div><b class="money ${c.type === 'kirim' ? 'ok' : ''}">${cashSign(c.type) > 0 ? '+' : cashSign(c.type) < 0 ? '−' : ''}${money(c.amount)}</b><button class="ibtn plain" data-act="delCash" data-id="${c.id}" aria-label="Amaliyotni o‘chirish">${ic('trash-2')}</button></div>`;
+VIEWS.kassa = el => {
+  if (!canMoney()) return put(el, empty('lock-keyhole', 'Kassa yopiq', 'Bu bo‘limni boshliq ochib beradi.'));
+  const C = list(S.cash).sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts), ym = V.kYm, m = C.filter(c => c.date.startsWith(ym)), bal = C.reduce((s, c) => s + cashSign(c.type) * c.amount, 0);
+  const sum = f => m.filter(f).reduce((s, c) => s + c.amount, 0);
+  const ws = list(S.workers).map(w => ({ w, st: monthStats(w.id, ym) })).filter(x => !x.w.deleted || x.st.days.length || x.st.ops.length).sort((a, b) => a.w.name.localeCompare(b.w.name));
+  put(el, `<div class="card"><p class="mut">Kassada bor pul</p><div class="hero-num ${bal < 0 ? 'bad' : ''}">${money(bal)} <span style="font-size:17px">so‘m</span></div><button class="btn hot" style="margin-top:12px;width:100%" data-act="newCash">${ic('plus')}<span>Kirim, chiqim, avans, jarima, bonus</span></button></div>
+  <div class="card"><h3>Oxirgi 7 kun</h3>${chart7()}</div>
+  <div class="card">${monthBar(ym, 'cashMonth')}<div class="stats" style="margin-top:14px"><div class="stat"><b>${money(sum(c => c.type === 'kirim'))}</b><span>kirim</span></div><div class="stat"><b>${money(sum(c => cashSign(c.type) < 0))}</b><span>chiqim</span></div></div><button class="btn" style="margin-top:14px;width:100%" data-act="excel">${ic('download')}<span>Oylik Excel hisobot</span></button></div>
+  <div class="sec"><h2>Ishchilar balansi</h2><span class="mut small">${mName(ym)}</span></div>
+  ${ws.map(({ w, st }) => `<button class="card" data-act="payslip" data-w="${w.id}" data-m="${ym}"><div class="row">${ava(w.id)}<div class="grow"><div class="t ellip" style="font-weight:600">${esc(w.name)}</div><div class="mut small">${+st.stavka.toFixed(2)} kun, hisoblandi ${money(st.earned)}</div></div><div style="text-align:right"><b class="money ${st.net < 0 ? 'bad' : ''}">${money(st.net)}</b><div class="mut small">${st.net < 0 ? 'ortiqcha olgan' : 'qoldiq'}</div></div></div></button>`).join('') || '<p class="mut">Ishchi yo‘q</p>'}
+  <div class="sec"><h2>Amaliyotlar</h2><span class="mut small">${m.length} ta</span></div>
+  ${m.length ? `<div class="card">${m.slice(0, 150).map(cashRow).join('')}</div>` : empty('wallet', 'Bu oyda amaliyot yo‘q', 'Zakazdan olingan avanslar bu yerga o‘zi tushadi.')}`);
+};
+
+VIEWS.menyu = el => {
+  const pend = list(S.requests).filter(r => r.status === 'pending').length, low = list(S.materials).filter(m => m.min > 0 && m.qty <= m.min).length;
+  const M = [['xarita', 'map', 'Manzil va GPS', S.workplace ? 'Ish joyi belgilangan' : 'Ish joyi belgilanmagan'], ['zayavka', 'inbox', 'Zayavkalar', pend ? '' : 'Yangisi yo‘q', pend], ['atchot', 'camera', 'Atchotlar', `${list(S.reports).length} ta rasm va video`], ['instrument', 'wrench', 'Instrumentlar', `${list(S.tools).length} xil`], ['ombor', 'package', 'Ombor', low ? `${low} xil material kam` : `${list(S.materials).length} xil material`], ['qolda', 'clock-plus', 'Qo‘lda davomat', 'Vaqt kiritish, tarix'], ['ishchilar', 'users', 'Ishchilar', `${workersOn().length} kishi`], ['sozlama', 'settings', 'Sozlamalar', 'Parollar, ilova']];
+  put(el, `<div class="menu">${M.map(([v, i, t, s, b]) => `<button class="card" data-act="go" data-v="${v}">${ic(i)}<span><b>${t}</b><br><span class="mut small">${s || 'Javob kutmoqda'}</span></span>${b ? `<b class="badge">${b}</b>` : ''}</button>`).join('')}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button>`);
+};
+
+/* ---------- xarita ---------- */
+let leafP = null, live = null, liveL = null, pickM = null, pickPin = null, pickC = null, PK = null;
+const leaflet = () => leafP = leafP || new Promise((ok, no) => {
+  const l = document.createElement('link'); l.rel = 'stylesheet'; l.crossOrigin = ''; l.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; document.head.prepend(l);
+  const s = document.createElement('script'); s.crossOrigin = ''; s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'; s.onload = () => ok(window.L); s.onerror = () => { leafP = null; s.remove(); no(); }; document.head.append(s);
+});
+const tiles = m => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+const pin = (html, c) => L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 40], html: `<div class="pin" style="--c:${c}"><span>${html}</span></div>` });
+VIEWS.xarita = async () => {
+  const wp = S.workplace, os = orders().filter(o => isLive(o) && o.gps), ls = Object.entries(S.locations || {}).filter(e => activeWorker(e[0]) && e[1].lat);
+  put($('#xaritaTop'), wp ? `<div class="card row">${ic('map-pin')}<div class="grow"><b>${esc(wp.name || 'Asosiy ish joyi')}</b><div class="mut small">Radius ${wp.radius} m</div></div><button class="btn mini" data-act="pickWorkplace">O‘zgartirish</button></div>` : `<div class="card alert"><h3 style="margin-bottom:4px">Ish joyi belgilanmagan</h3><p class="mut" style="margin-bottom:12px">Ishchilar faqat siz belgilagan radius ichida ishga kelganini bosa oladi.</p><button class="btn hot" data-act="pickWorkplace">${ic('map-pin')}<span>Ish joyini belgilash</span></button></div>`);
+  put($('#xaritaList'), `<div class="card">${os.map(o => `<button class="li" style="width:100%;text-align:left" data-act="flyTo" data-lat="${o.gps.lat}" data-lng="${o.gps.lng}"><span style="color:var(--steel)">${ic('hammer')}</span><div class="grow"><div class="t ellip">${esc(o.title)}</div><div class="mut small">Zakaz, radius ${o.gps.radius} m</div></div></button>`).join('')}${ls.map(([w, g]) => `<button class="li" style="width:100%;text-align:left" data-act="flyTo" data-lat="${g.lat}" data-lng="${g.lng}">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div><div class="mut small">${dName(dkey(g.ts))}, ${hm(g.ts)} dagi joyi</div></div></button>`).join('') || (os.length ? '' : '<p class="mut">Zakaz va ishchilarning joylashuvi shu yerda chiqadi.</p>')}</div>`);
+  try { await leaflet(); } catch { if (!live) $('#liveMap').innerHTML = '<p class="empty">Xarita yuklanmadi. Internetni tekshiring.</p>'; return; }
+  if (view !== 'xarita') return;
+  const first = !live;
+  if (first) { live = L.map('liveMap', { zoomControl: false }).setView(wp ? [wp.lat, wp.lng] : [39.6542, 66.9597], wp ? 15 : 12); tiles(live); liveL = L.layerGroup().addTo(live); }
+  live.invalidateSize(); liveL.clearLayers();
+  const b = [], add = (g, m) => { m.addTo(liveL); b.push([g.lat, g.lng]); };
+  const useI = n => `<svg class="ic"><use href="#i-${n}"/></svg>`;
+  if (wp) { L.circle([wp.lat, wp.lng], { radius: wp.radius, color: '#ff8a3c', weight: 2, fillOpacity: .12 }).addTo(liveL); add(wp, L.marker([wp.lat, wp.lng], { icon: pin(useI('flame'), '#e8651f') }).bindPopup(esc(wp.name || 'Asosiy ish joyi'))); }
+  os.forEach(o => { L.circle([o.gps.lat, o.gps.lng], { radius: o.gps.radius, color: '#93bcd8', weight: 1.5, fillOpacity: .08 }).addTo(liveL); add(o.gps, L.marker([o.gps.lat, o.gps.lng], { icon: pin(useI('hammer'), '#3d7ea8') }).bindPopup(esc(o.title))); });
+  ls.forEach(([w, g]) => add(g, L.marker([g.lat, g.lng], { icon: pin(esc(nameOf(w).slice(0, 2).toUpperCase()), `hsl(${hue(w)} 32% 36%)`) }).bindPopup(`${esc(nameOf(w))}<br>${dName(dkey(g.ts))}, ${hm(g.ts)}`)));
+  if (first && b.length > 1) live.fitBounds(b, { padding: [40, 40], maxZoom: 16 });
+};
+async function openPicker(opt) {
+  PK = { ...opt, g: opt.g ? { ...opt.g } : null };
+  $('#pickerTitle').textContent = opt.title; $('#pickerNameField').hidden = !opt.named; $('#pickerName').value = opt.name || '';
+  $('#pickerRadius').value = PK.g?.radius || 150; $('#radiusText').textContent = $('#pickerRadius').value + ' m';
+  openSheet('sh-picker');
+  try { await leaflet(); } catch { toast('Xarita yuklanmadi. “Hozir turgan joyim” tugmasini ishlating.', 'err'); return; }
+  const c = PK.g || S.workplace || { lat: 39.6542, lng: 66.9597 };
+  if (!pickM) { pickM = L.map('pickMap', { zoomControl: false }); tiles(pickM); pickM.on('click', e => setPick(e.latlng.lat, e.latlng.lng)); }
+  pickM.setView([c.lat, c.lng], PK.g || S.workplace ? 16 : 12); setTimeout(() => pickM.invalidateSize(), 60);
+  if (pickPin) { pickPin.remove(); pickC.remove(); pickPin = pickC = null; }
+  if (PK.g) setTimeout(() => PK.g && setPick(PK.g.lat, PK.g.lng, true), 90);
+}
+function setPick(lat, lng, fly) {
+  PK.g = { lat: +lat.toFixed(6), lng: +lng.toFixed(6) };
+  if (!pickM) return;
+  const r = +$('#pickerRadius').value;
+  if (!pickPin) { pickPin = L.marker([lat, lng], { draggable: true, icon: pin('<svg class="ic"><use href="#i-map-pin"/></svg>', '#e8651f') }).addTo(pickM); pickPin.on('drag', e => pickC.setLatLng(e.latlng)); pickPin.on('dragend', e => { const p = e.target.getLatLng(); setPick(p.lat, p.lng); }); pickC = L.circle([lat, lng], { radius: r, color: '#ff8a3c', weight: 2, fillOpacity: .12 }).addTo(pickM); }
+  pickPin.setLatLng([lat, lng]); pickC.setLatLng([lat, lng]); if (fly) pickM.fitBounds(pickC.getBounds(), { padding: [14, 14], maxZoom: 18 });
+}
+$('#pickerRadius').addEventListener('input', e => { $('#radiusText').textContent = e.target.value + ' m'; if (pickC) { pickC.setRadius(+e.target.value); pickM.fitBounds(pickC.getBounds(), { padding: [14, 14], maxZoom: 18 }); } });
+$('#mapSearch').addEventListener('submit', async e => {
+  e.preventDefault(); const q = e.target.q.value.trim(); if (!q) return;
+  try { const r = await (await http('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q))).json(); r[0] ? setPick(+r[0].lat, +r[0].lon, true) : toast('Bunday manzil topilmadi', 'err'); } catch { toast('Qidiruv ishlamadi, xaritadan belgilang', 'err'); }
+});
+
+VIEWS.zayavka = el => {
+  const R = list(S.requests).sort((a, b) => b.ts - a.ts), pend = R.filter(r => r.status === 'pending'), cur = V.reqTab === 'pending' ? pend : R.filter(r => r.status !== 'pending');
+  const N = myNotes().slice(0, 40);
+  put(el, `<div class="seg"><button class="${V.reqTab === 'pending' ? 'on' : ''}" data-act="reqTab" data-v="pending">Yangi (${pend.length})</button><button class="${V.reqTab === 'done' ? 'on' : ''}" data-act="reqTab" data-v="done">Javob berilgan</button><button class="${V.reqTab === 'notes' ? 'on' : ''}" data-act="reqTab" data-v="notes">Keldi-ketdi</button></div>
+  ${V.reqTab === 'notes' ? (N.length ? `<div class="card">${N.map(noteRow).join('')}</div>` : empty('bell', 'Bildirishnoma yo‘q', 'Ishchilar kelib-ketganda shu yerda yoziladi.')) :
+    cur.map(r => `<div class="card"><div class="row">${ava(r.workerId)}<div class="grow"><b>${esc(nameOf(r.workerId))}</b><div class="mut small">${dName(dkey(r.ts))}, ${hm(r.ts)}</div></div><span class="tag ${r.status === 'ok' ? 'g' : r.status === 'no' ? 'r' : 'o'}">${r.status === 'ok' ? 'Tasdiqlandi' : r.status === 'no' ? 'Rad etildi' : REQ[r.type]}</span></div>${r.type === 'avans' ? `<div class="hero-num" style="font-size:24px;margin-top:10px">${som(r.amount)}</div>` : ''}${r.type === 'ruxsat' && r.date ? `<p style="margin-top:10px"><b>${dFull(r.date)}</b></p>` : ''}${r.text ? `<p class="break" style="margin-top:8px">${esc(r.text)}</p>` : ''}${r.status === 'pending' ? `<div class="row" style="margin-top:12px"><button class="btn danger grow" data-act="decide" data-id="${r.id}" data-v="no">Rad etish</button><button class="btn okb grow" data-act="decide" data-id="${r.id}" data-v="ok">${ic('check')}<span>Tasdiqlash</span></button></div>` : ''}</div>`).join('') || empty('inbox', V.reqTab === 'pending' ? 'Yangi zayavka yo‘q' : 'Hali javob berilmagan', 'Ishchi avans yoki ruxsat so‘rasa, shu yerda chiqadi.')}`);
+};
+const noteRow = n => `<button class="li" style="width:100%;text-align:left" data-act="noteGo" data-v="${esc(n.view)}">${ava(n.from)}<div class="grow"><div class="break">${esc(n.text)}</div><div class="mut small">${dkey(n.ts) === today() ? 'Bugun' : dName(dkey(n.ts))}, ${hm(n.ts)}</div></div></button>`;
+VIEWS.atchot = el => { const R = list(S.reports).sort((a, b) => b.ts - a.ts).slice(0, 60); put(el, R.map(r => reportCard(r, true)).join('') || empty('camera', 'Hali atchot yo‘q', 'Ishchilar yuborgan rasm va videolar shu yerda yig‘iladi.')); };
+
+const free = t => t.qty - vals(t.holders).reduce((s, h) => s + h.qty, 0);
+VIEWS.instrument = el => {
+  const T = list(S.tools).sort((a, b) => a.name.localeCompare(b.name));
+  put(el, `<button class="btn hot big" data-act="newTool">${ic('plus')}<span>Instrument qo‘shish</span></button>
+  ${T.map(t => { const f = free(t), H = Object.entries(t.holders || {}).filter(e => e[1] && e[1].qty > 0); return `<div class="card"><div class="row"><div class="grow"><h3 class="break">${esc(t.name)}</h3><p class="mut small">${t.code ? esc(t.code) + ', ' : ''}jami ${t.qty} ta</p></div><div class="stv-b ${f ? 'ok' : 'bad'}">${f} ta<small>omborda</small></div></div>${H.map(([w, h]) => `<div class="li">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div><div class="mut small">${h.qty} ta, ${dName(dkey(h.ts))} dan beri</div></div><button class="btn mini" data-act="toolBack" data-id="${t.id}" data-w="${w}">Qaytardi</button></div>`).join('')}<div class="row" style="margin-top:12px"><button class="btn grow" data-act="giveTool" data-id="${t.id}" ${f ? '' : 'disabled'}>${ic('hand-coins')}<span>Ishchiga berish</span></button><button class="ibtn" data-act="editTool" data-id="${t.id}" aria-label="Tahrirlash">${ic('pencil')}</button><button class="ibtn" data-act="delTool" data-id="${t.id}" aria-label="O‘chirish">${ic('trash-2')}</button></div></div>`; }).join('') || empty('wrench', 'Instrument kiritilmagan', 'Qo‘shing va kimga nechta berganingizni belgilab boring.')}`);
+};
+VIEWS.ombor = el => {
+  const M = list(S.materials).sort((a, b) => a.name.localeCompare(b.name));
+  put(el, `<button class="btn hot big" data-act="newMaterial">${ic('plus')}<span>Material qo‘shish</span></button>${M.length ? `<div class="card">${M.map(m => { const low = m.min > 0 && m.qty <= m.min; return `<div class="li"><button class="grow" style="text-align:left" data-act="editMaterial" data-id="${m.id}"><div class="t break">${esc(m.name)}</div><div class="small ${low ? 'warn' : 'mut'}">${low ? 'Kam qoldi, olish kerak' : 'Bosib tahrirlang'}</div></button><div class="step"><button class="ibtn" data-act="stock" data-id="${m.id}" data-n="-1" aria-label="Kamaytirish">${ic('minus')}</button><b>${+(+m.qty).toFixed(2)}<small>${esc(m.unit)}</small></b><button class="ibtn" data-act="stock" data-id="${m.id}" data-n="1" aria-label="Ko‘paytirish">${ic('plus')}</button></div></div>`; }).join('')}</div>` : empty('package', 'Ombor bo‘sh', 'Profil, list, elektrod kabi materiallarni qo‘shing.')}`);
+};
+VIEWS.ishchilar = el => {
+  put(el, `<button class="btn hot big" data-act="newWorker">${ic('plus')}<span>Yangi ishchi</span></button>${workersOn().map(w => `<div class="card"><div class="row">${ava(w.id)}<div class="grow"><b class="ellip" style="display:block">${esc(w.name)}</b><div class="mut small">${esc(w.position || 'Ishchi')}</div></div>${w.phone ? `<a class="ibtn" href="tel:${esc(w.phone.replace(/[^\d+]/g, ''))}" aria-label="Qo‘ng‘iroq">${ic('phone')}</a>` : ''}</div><div style="margin-top:8px"><div class="kv"><span>Login / parol</span><span class="break">${esc(w.login)} / ${esc(w.pass)}</span></div>${canMoney() ? `<div class="kv"><span>Oylik</span><span>${som(salaryAt(w, today()))}</span></div><div class="kv"><span>1 kun (shu oyda)</span><span>${som(rateAt(w, today()))}</span></div>` : ''}${w.card ? `<div class="kv"><span>Karta</span><span class="num">${esc(w.card)}</span></div>` : ''}</div><div class="row" style="margin-top:10px"><button class="btn grow" data-act="editWorker" data-id="${w.id}">${ic('pencil')}<span>Tahrirlash</span></button><button class="ibtn" data-act="showCreds" data-id="${w.id}" aria-label="Loginni yuborish">${ic('share-2')}</button><button class="ibtn" data-act="delWorker" data-id="${w.id}" aria-label="Ishchini o‘chirish">${ic('trash-2')}</button></div></div>`).join('') || empty('users', 'Ishchi yo‘q', 'Ishchi qo‘shing, login va paroli tayyor bo‘ladi.')}`);
+};
+
+function fillSettings() {
+  const f = $('#authForm'), a = { ...defaults().auth, ...S.auth }, adm = U.role === 'admin';
+  for (const k in a) if (f[k]) f[k].value = a[k];
+  $('#authAdminBlock').hidden = !adm; $('#rulesCard').hidden = !adm; $('.form-err', f).hidden = true;
+  $$('[data-set]').forEach(i => { i.checked = !!cfg(i.dataset.set); });
+}
+const deviceHtml = () => {
+  const np = 'Notification' in window ? Notification.permission : 'none', inst = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  return `<div class="card stack"><h3>Shu telefon</h3>${np === 'granted' ? '<p class="ok">Bildirishnomalar yoqilgan</p>' : np === 'denied' ? '<p class="warn">Bildirishnomalar telefon sozlamasida taqiqlangan</p>' : np === 'default' ? `<button class="btn" data-act="askNotif">${ic('bell')}<span>Bildirishnomalarni yoqish</span></button>` : ''}${inst ? '' : `<button class="btn" data-act="install">${ic('smartphone')}<span>Telefonga o‘rnatish</span></button>`}<button class="btn" data-act="refresh">${ic('refresh-cw')}<span>Ma’lumotni yangilash</span></button></div>`;
+};
+VIEWS.sozlama = () => put($('#deviceCard'), `<div class="stack">${deviceHtml()}<div class="card stack"><h3>Ma’lumotlar</h3><p class="${syncState === 'on' ? 'ok' : syncState === 'busy' ? 'mut' : 'warn'}">${syncState === 'on' ? 'Hamma telefonlar bilan ulangan' : syncState === 'busy' ? 'Yangilanmoqda' : SYNC_ERR[syncState]}</p><button class="btn" data-act="backup">${ic('database')}<span>Zaxira nusxani yuklab olish</span></button>${U.role === 'admin' ? `<button class="btn" data-act="cleanMedia">${ic('trash-2')}<span>30 kundan eski media fayllarni tozalash</span></button>` : ''}${U.role === 'admin' && localStorage.getItem('sr_workers_v4') ? `<button class="btn" data-act="importOld">${ic('download')}<span>Eski ilovadagi ma’lumotni ko‘chirish</span></button>` : ''}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button></div>`);
+
+/* ---------- chek va vedomost ---------- */
+let paperText = '', paperName = '';
+function openPaper(title, html, text, extra = '') {
+  $('#paperTitle').textContent = title; paperText = text; paperName = title;
+  $('#paper').innerHTML = `<h3>SAMRAF</h3><p class="mut">Loft mebel va metall konstruksiya</p>${html}`;
+  $('#paperFoot').innerHTML = `<button class="btn grow" data-act="paperPrint">${ic('printer')}<span>Chop etish</span></button><button class="btn grow" data-act="paperShare">${ic('share-2')}<span>Yuborish</span></button>${extra}`;
+  openSheet('sh-paper');
+}
+function receipt(id) {
+  const o = S.orders[id], ps = pays(o), p = paid(o), kv = (a, b, c = '') => `<div class="kv ${c}"><span>${a}</span><span>${b}</span></div>`;
+  openPaper('Chek', `<div style="margin-top:14px">${kv('Sana', dFull(today()))}${kv('Zakaz', esc(o.title))}${kv('Mijoz', esc(o.client))}${o.phone ? kv('Telefon', esc(o.phone)) : ''}${o.address ? kv('Manzil', esc(o.address)) : ''}${kv('Kelishilgan summa', som(o.total))}${ps.map((x, i) => kv(`${i + 1}-avans, ${dName(x.date)}`, som(x.amount))).join('')}${kv('Jami olindi', som(p))}${kv('Qoldi', som(o.total - p), 'tot')}</div><div class="sign"><span>Qabul qildi</span><span>Mijoz</span></div>`,
+    `SAMRAF loft mebel\nZakaz: ${o.title}\nMijoz: ${o.client}\nKelishilgan: ${money(o.total)} so‘m\n${ps.map((x, i) => `${i + 1}-avans (${dName(x.date)}): ${money(x.amount)} so‘m`).join('\n')}\nQoldi: ${money(o.total - p)} so‘m`);
+}
+function payslip(wid, ym) {
+  const w = worker(wid), st = monthStats(wid, ym), kv = (a, b, c = '') => `<div class="kv ${c}"><span>${a}</span><span>${b}</span></div>`;
+  openPaper('Vedomost', `<p style="margin-top:12px"><b style="font-size:17px">${esc(w.name)}</b><br><span class="mut">${esc(w.position || 'Ishchi')}, ${mName(ym)}</span></p>
+  <table style="margin-top:12px"><tr><th>Kun</th><th>Vaqt</th><th class="n">Soat</th><th class="n">Stavka</th></tr>${st.days.map(d => `<tr><td>${+d.date.slice(8)} ${WD[(wday(d.date) + 6) % 7]}</td><td>${shiftText(d) || 'qo‘lda'}</td><td class="n">${d.hours.toFixed(1)}</td><td class="n">${d.stavka}</td></tr>`).join('') || '<tr><td colspan="4">Bu oyda ish kuni yo‘q</td></tr>'}</table>
+  <div style="margin-top:12px">${kv('Oylik maosh', som(salaryAt(w, ym + '-31')))}${kv('Oydagi ish kunlari', workdays(ym))}${kv('Ishladi', `${+st.stavka.toFixed(2)} kun (${st.hours.toFixed(1)} soat)`)}${kv('Hisoblandi', som(st.earned))}${kv('Bonus', '+ ' + som(st.bonus))}${kv('Jarima', '− ' + som(st.jarima))}${kv('Avans', '− ' + som(st.avans))}${st.oylik ? kv('Berilgan oylik', '− ' + som(st.oylik)) : ''}${kv(st.net < 0 ? 'Ortiqcha olgan' : 'Qo‘lga beriladi', som(Math.abs(st.net)), 'tot')}</div><div class="sign"><span>Boshliq</span><span>${esc(w.name)}</span></div>`,
+    `SAMRAF — vedomost, ${mName(ym)}\n${w.name}\nIshladi: ${+st.stavka.toFixed(2)} kun (${st.hours.toFixed(1)} soat)\nHisoblandi: ${money(st.earned)} so‘m\nBonus: ${money(st.bonus)}\nJarima: ${money(st.jarima)}\nAvans: ${money(st.avans)}${st.oylik ? `\nBerilgan oylik: ${money(st.oylik)}` : ''}\nQoldiq: ${money(st.net)} so‘m`,
+    isBoss() && canMoney() && st.net > 0 ? `<button class="btn hot grow" data-act="paySalary" data-w="${wid}" data-m="${ym}">To‘lash</button>` : '');
+}
+async function saveFile(name, body, type) {
+  const blob = new Blob([body], { type }), f = new File([blob], name, { type });
+  if (navigator.standalone && navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch { /* bekor qilindi */ } return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 9000);
+}
+function excel() {
+  const ym = V.kYm, dn = daysIn(ym), n = v => `<td style="mso-number-format:'\\#\\,\\#\\#0'">${Math.round(v)}</td>`, x = v => `<td>${v}</td>`, t = v => `<td style="mso-number-format:'\\@'">${esc(v)}</td>`, h = a => `<tr>${a.map(v => `<th style="background:#f0a868">${v}</th>`).join('')}</tr>`;
+  const ws = list(S.workers).map(w => ({ w, s: monthStats(w.id, ym) })).filter(q => !q.w.deleted || q.s.days.length || q.s.ops.length), C = list(S.cash).filter(c => c.date.startsWith(ym)).sort((a, b) => a.date.localeCompare(b.date));
+  const tot = k => ws.reduce((s, q) => s + q.s[k], 0);
+  saveFile(`SamRaf_${ym}.xls`, `\ufeff<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body>
+  <table border="1"><tr><th colspan="11">SAMRAF — ${mName(ym)}, ${workdays(ym)} ish kuni</th></tr>${h(['Ishchi', 'Oylik', 'Kelgan kun', 'Stavka', 'Soat', 'Hisoblandi', 'Bonus', 'Jarima', 'Avans', 'Berilgan oylik', 'Qoldiq'])}${ws.map(({ w, s }) => `<tr>${t(w.name)}${n(salaryAt(w, ym + '-31'))}${x(s.came)}${x(+s.stavka.toFixed(2))}${x(+s.hours.toFixed(1))}${n(s.earned)}${n(s.bonus)}${n(s.jarima)}${n(s.avans)}${n(s.oylik)}${n(s.net)}</tr>`).join('')}<tr><th>Jami</th><td></td>${x(tot('came'))}${x(+tot('stavka').toFixed(2))}${x(+tot('hours').toFixed(1))}${['earned', 'bonus', 'jarima', 'avans', 'oylik', 'net'].map(k => n(tot(k))).join('')}</tr></table><br>
+  <table border="1"><tr><th colspan="${dn + 1}">Davomat (stavka)</th></tr>${h(['Ishchi', ...Array.from({ length: dn }, (_, i) => i + 1)])}${ws.map(({ w }) => `<tr>${t(w.name)}${Array.from({ length: dn }, (_, i) => { const q = dayInfo(`${ym}-${pad(i + 1)}`, w.id); return x(q.rec ? q.stavka : ''); }).join('')}</tr>`).join('')}</table><br>
+  <table border="1"><tr><th colspan="5">Kassa</th></tr>${h(['Sana', 'Turi', 'Ishchi', 'Izoh', 'Summa'])}${C.map(c => `<tr>${t(c.date)}${t(CASH[c.type][0])}${t(c.workerId ? nameOf(c.workerId) : '')}${t(c.note || '')}${n(c.amount)}</tr>`).join('')}</table></body></html>`, 'application/vnd.ms-excel');
+}
+
+/* ===================== 7. ISHCHI OYNALARI ===================== */
+let G = null, gWatch = null, gErr = '';    // oxirgi GPS nuqta
+const places = wid => [...(S.workplace && S.workplace.lat ? [{ ...S.workplace, name: S.workplace.name || 'Asosiy ish joyi' }] : []), ...orders().filter(o => isLive(o) && o.gps && (o.workers || {})[wid]).map(o => ({ ...o.gps, name: o.title, orderId: o.id }))];
+function nearest(g, wid) { return places(wid).map(p => ({ ...p, d: meters(g, p) })).sort((a, b) => (a.d - a.radius) - (b.d - b.radius))[0]; }
+const inside = p => p && p.d <= (p.radius || 150);
+const getPos = () => new Promise((ok, no) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => ok({ lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6), acc: Math.round(p.coords.accuracy) }), no, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }) : no({ code: 0 }));
+/* kuzatuv yoqilgan bo'lsa oxirgi 15 soniyadagi nuqta, bo'lmasa yangi so'rov */
+const workPos = () => { const g = () => ({ lat: +G.lat.toFixed(6), lng: +G.lng.toFixed(6), acc: Math.round(G.acc) }), old = G ? Date.now() - G.ts : 1e9; return old < 15000 ? Promise.resolve(g()) : old < 60000 ? Promise.race([getPos(), sleep(6000).then(g)]) : getPos(); };
+const gpsErr = e => e.code === 1 ? 'Telefon sozlamasida SamRaf uchun joylashuvga ruxsat bering' : e.code === 0 ? 'Bu telefonda GPS ishlamaydi' : 'GPS joyni topa olmadi. Ochiqroq joyga chiqib, qayta bosing';
+async function gpsStart() {
+  if (gWatch !== null || !navigator.geolocation || !U || U.role !== 'worker') return;
+  let st = 'prompt'; try { st = (await navigator.permissions.query({ name: 'geolocation' })).state; } catch { /* eski brauzer */ }
+  if ((st !== 'granted' && !G) || view !== 'bugun' || gWatch !== null) return;
+  gWatch = navigator.geolocation.watchPosition(p => { G = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, ts: Date.now() }; gErr = ''; drawGps(); track(); }, e => { gErr = gpsErr(e); drawGps(); }, { enableHighAccuracy: true, maximumAge: 8000, timeout: 30000 });
+}
+function gpsStop() { if (gWatch !== null) { navigator.geolocation.clearWatch(gWatch); gWatch = null; } }
+function track() {                          // ish vaqtida oxirgi joylashuvni yangilab turish
+  if (!openShift(U.key)) return;
+  const l = (S.locations || {})[U.key];
+  if (!l || now() - l.ts > 6e5 && meters(l, G) > 30 || meters(l, G) > 200 && now() - l.ts > 6e4) commit({ ['locations/' + U.key]: { lat: +G.lat.toFixed(6), lng: +G.lng.toFixed(6), ts: now() } });
+}
+function drawGps() {
+  const line = $('#gpsLine'), btn = $('#inBtn'); if (!line) return;
+  const has = places(U.key).length, n = G && has && Date.now() - G.ts < 60000 ? nearest(G, U.key) : null;
+  line.innerHTML = !has ? '<span class="warn">Boshliq hali ish joyini belgilamagan</span>' : gErr ? `<span class="bad">${gErr}</span>` : !n ? 'Bosganingizda telefon joylashuvi tekshiriladi' : inside(n) ? `<span class="ok">Siz ish joyidasiz: ${esc(n.name)}</span>` : `<span class="warn">Ish joyigacha ${distText(n.d - n.radius)}: ${esc(n.name)}</span>`;
+  if (btn) { btn.disabled = !has || (n && !inside(n)); const t = $('.lbl', btn); if (t) t.textContent = btn.disabled ? 'Ish joyida emassiz' : 'Ishga keldim'; }
+}
+const RC = 2 * Math.PI * 53, RMAX = 13;
+const ringSvg = h => `<svg class="ring" viewBox="0 0 120 120" aria-hidden="true"><circle class="trk" cx="60" cy="60" r="53"/><circle class="val" id="ringVal" ${h > 0 ? '' : 'hidden style="display:none"'} cx="60" cy="60" r="53" stroke-dasharray="${RC}" stroke-dashoffset="${RC * (1 - Math.min(1, Math.max(.004, h / RMAX)))}"/>${[2, 5.5, 10.5, 12.5].map(t => { const a = t / RMAX * 2 * Math.PI; return `<line class="tick" x1="${60 + 46 * Math.cos(a)}" y1="${60 + 46 * Math.sin(a)}" x2="${60 + 60 * Math.cos(a)}" y2="${60 + 60 * Math.sin(a)}"/>`; }).join('')}</svg>`;
+
+VIEWS.bugun = el => {
+  const id = U.key, os = openShift(id), i = dayInfo(os ? os.date : today(), id), p = planOf(today(), id), mine = orders().filter(o => isLive(o) && (o.workers || {})[id]);
+  const next = h => h < 2 ? `Yana ${hText(2 - h)} — 0.5 kun` : h < 5.5 ? `Yana ${hText(5.5 - h)} — 1 kun` : h < 10.5 ? `Yana ${hText(10.5 - h)} — 1.25 kun` : h < 12.5 ? `Yana ${hText(12.5 - h)} — 1.5 kun` : 'Eng yuqori stavka';
+  const main = os ? `<div class="forge">${ringSvg(i.hours)}<div class="forge-in"><span class="mut small">${hm(os.shift.in)} dan beri</span><span class="timer" id="timer">${hms(i.hours * 36e5)}</span><span class="stv" id="stv">${i.stavka} kun</span><span class="mut small" id="nextStv">${next(i.hours)}</span></div></div><button class="btn hot big" data-act="checkOut">${ic('log-out')}<span>Ishdan ketdim</span></button>`
+    : i.shifts.length ? `<div class="forge">${ringSvg(i.hours)}<div class="forge-in"><span class="mut small">Bugun ishladingiz</span><span class="timer">${i.stavka} kun</span><span class="stv">${hText(i.hours)}</span><span class="mut small num">${shiftText(i)}</span></div></div><button class="btn big" id="inBtn" data-act="checkIn">${ic('flame')}<span>2-smena: qo‘shimcha ish</span></button><p id="gpsLine" class="small mut" style="text-align:center"></p>`
+      : `<div class="forge">${ringSvg(0)}<button class="forge-in" id="inBtn" data-act="checkIn">${ic('flame')}<b class="lbl">Ishga keldim</b></button></div><p id="gpsLine" class="mut" style="text-align:center"></p>`;
+  put(el, `<div class="card row between"><div><div class="clock" id="clock">${hm(now())}</div><div class="mut small" style="margin-top:4px">Ish vaqti ${cfg('workStart')} – ${cfg('workEnd')}</div></div>${place1(os)}</div>
+  ${!i.shifts.length && !os ? `<div class="card"><h3>Bugun ishga chiqasizmi?</h3><div class="row"><button class="btn grow ${p && p.v === 'yes' ? 'okb' : ''}" data-act="plan" data-v="yes">${ic('check')}<span>Chiqaman</span></button><button class="btn grow ${p && p.v === 'no' ? 'danger' : ''}" data-act="plan" data-v="no">${ic('x')}<span>Chiqmayman</span></button></div></div>` : ''}
+  ${main}
+  <button class="btn" data-act="report" data-id="">${ic('camera')}<span>Bugungi ish atchoti: rasm yoki video</span></button>
+  ${mine.length ? `<div class="sec"><h2>Menga berilgan ishlar</h2></div>${mine.slice(0, 3).map(orderCard).join('')}` : ''}`);
+  drawGps();
+};
+const place1 = os => os ? `<div style="text-align:right;min-width:0"><span class="tag g">Ishdasiz</span><div class="mut small ellip" style="margin-top:4px;max-width:46vw">${esc(os.shift.place || '')}</div></div>` : '';
+
+async function checkIn(d, btn) {
+  if (openShift(U.key)) return;
+  if (!places(U.key).length) return toast('Boshliq hali ish joyini belgilamagan', 'err');
+  btn.classList.add('busy'); btn.disabled = true;
+  try {
+    const g = await workPos(); G = { ...g, ts: Date.now() }; gErr = '';
+    const n = nearest(g, U.key);
+    if (!inside(n)) { btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); chime('alarm'); return toast(`Ish joyidan ${distText(n.d)} uzoqdasiz. ${n.radius} m ichida bo‘lsangiz bosiladi.`, 'err'); }
+    const t = now(), date = dkey(t), first = !dayInfo(date, U.key).shifts.length, late = first ? Math.round((t - at(date, cfg('workStart'))) / 6e4) : 0;
+    commit({ [`attendance/${date}/${U.key}/shifts/${uid('s')}`]: { in: t, place: n.name, gpsIn: g }, ['locations/' + U.key]: { lat: g.lat, lng: g.lng, ts: t }, ...note('boss', `${U.name} ${first ? 'ishga keldi' : '2-smenani boshladi'}: ${hm(t)}, ${n.name}${late > 15 ? `, ${hText(late / 60)} kechikdi` : ''}`, 'davomat') });
+    chime('ok'); navigator.vibrate && navigator.vibrate(60); toast('Ish vaqti boshlandi. Omad!');
+  } catch (e) { gErr = gpsErr(e); toast(gErr, 'err'); }
+  finally { btn.classList.remove('busy'); btn.disabled = false; drawGps(); gpsStart(); }
+}
+function checkOut() {
+  const os = openShift(U.key); if (!os) return;
+  ask(`Ishni tugatasizmi? Bugun ${hText(os.info.hours)} ishladingiz, bu ${os.info.stavka} kun.`, 'Ha, ketdim', async () => {
+    const t = now(), k = `attendance/${os.date}/${U.key}/shifts/${os.shift.id}`;
+    commit({ [k + '/out']: t, ...note('boss', `${U.name} ishdan ketdi: ${hm(t)}, ${hText(os.info.hours)}, ${os.info.stavka} kun`, 'davomat') });
+    $('#banner').hidden = true; chime('ok'); toast('Ish kuni yozildi. Yaxshi dam oling!');
+    try { const g = await workPos(), n = nearest(g, U.key), p = { ['locations/' + U.key]: { lat: g.lat, lng: g.lng, ts: now() } }; if (n && !inside(n)) p[k + '/far'] = Math.round(n.d); commit(p); } catch { /* GPSsiz ham ketish yoziladi */ }
+  });
+}
+
+VIEWS.kalendar = el => {
+  const id = U.key, ym = V.wYm, t = today(), st = monthStats(id, ym), w = worker(id) || {}, start = w.startDate || (w.createdAt ? dkey(w.createdAt) : Object.keys(S.attendance || {}).sort().find(d => S.attendance[d][id]) || t);
+  let cells = '', miss = 0;
+  for (let n = 1; n <= daysIn(ym); n++) {
+    const k = `${ym}-${pad(n)}`, i = dayInfo(k, id), c = i.shifts.length || i.manual, sun = wday(k) === 0, m = !c && !sun && k < t && k >= start; if (m) miss++;
+    cells += `<button data-act="wDay" data-d="${k}" class="${c ? (i.stavka >= 1 ? 'full' : 'came') : m ? 'miss' : ''} ${sun ? 'sun' : ''} ${k > t ? 'fut' : ''} ${k === t ? 'today' : ''} ${k === V.wDate ? 'sel' : ''}" aria-label="${dName(k)}">${n}<small>${c ? i.stavka : m ? '–' : ''}</small></button>`;
+  }
+  const d = V.wDate, i = dayInfo(d, id), R = list(S.reports).filter(r => r.from === id && dkey(r.ts) === d);
+  put(el, `<div class="card">${monthBar(ym, 'wMonth', `${workdays(ym)} ish kuni`)}<div class="cal" style="margin-top:12px">${calHead}${calPad(ym)}${cells}</div><div class="legend"><span><i style="background:rgba(91,214,150,.5)"></i>To‘liq kun</span><span><i style="background:rgba(255,138,60,.6)"></i>Yarim kun</span><span><i style="background:rgba(255,95,80,.5)"></i>Kelmagan</span></div></div>
+  <div class="card stats"><div class="stat"><b>${+st.stavka.toFixed(2)} kun</b><span>stavka</span></div><div class="stat"><b>${st.came}</b><span>kelgan kun</span></div><div class="stat"><b>${miss}</b><span>kelmagan kun</span></div><div class="stat"><b>${st.hours.toFixed(1)}</b><span>soat</span></div></div>
+  <div class="card"><h3>${dFull(d)}</h3>${i.shifts.length || i.manual ? `<div class="kv"><span>Vaqt</span><span class="num">${shiftText(i) || 'qo‘lda'}</span></div><div class="kv"><span>Ishlagan</span><span>${hText(i.hours)}</span></div><div class="kv"><span>Stavka</span><span>${i.stavka} kun${i.manual ? ' (boshliq belgilagan)' : ''}</span></div>${i.missing ? '<p class="warn small">Ketgan vaqtingiz belgilanmagan. Boshliqqa ayting.</p>' : ''}` : `<p class="mut">${wday(d) === 0 ? 'Yakshanba, dam olish kuni' : d > t ? 'Bu kun hali kelmagan' : 'Bu kuni ishga kelish belgilanmagan'}</p>`}</div>${R.map(r => reportCard(r, true)).join('')}`);
+};
+VIEWS.ishlar = el => {
+  const M = orders().filter(o => (o.workers || {})[U.key] && o.status !== 'cancel'), a = M.filter(isLive), b = M.filter(o => !isLive(o));
+  put(el, `${a.map(orderCard).join('') || empty('clipboard-list', 'Hozircha ish yo‘q', 'Boshliq sizga zakaz biriktirsa, xabar keladi.')}${b.length ? `<div class="sec"><h2>Topshirilganlar</h2></div>${b.slice(0, 20).map(orderCard).join('')}` : ''}`);
+};
+VIEWS.men = el => {
+  const id = U.key, ym = V.wYm, st = monthStats(id, ym), w = worker(id) || {}, R = list(S.requests).filter(r => r.workerId === id).sort((a, b) => b.ts - a.ts).slice(0, 8), T = list(S.tools).filter(t => ((t.holders || {})[id] || {}).qty > 0), kv = (a, b) => `<div class="kv"><span>${a}</span><span>${b}</span></div>`;
+  put(el, `<div class="card">${monthBar(ym, 'wMonth')}<p class="mut" style="margin-top:14px">${st.net < 0 ? 'Ortiqcha olingan' : 'Olishim kerak'}</p><div class="hero-num ${st.net < 0 ? 'bad' : ''}">${money(Math.abs(st.net))} <span style="font-size:17px">so‘m</span></div><div style="margin-top:10px">${kv('Ishladim', `${+st.stavka.toFixed(2)} kun, ${st.hours.toFixed(1)} soat`)}${kv('1 kunlik haq', som(rateAt(w, ym === today().slice(0, 7) ? today() : ym + '-28')))}${kv('Hisoblandi', som(st.earned))}${kv('Bonus', '+ ' + som(st.bonus))}${kv('Jarima', '− ' + som(st.jarima))}${kv('Avans', '− ' + som(st.avans))}${st.oylik ? kv('Olingan oylik', '− ' + som(st.oylik)) : ''}</div><button class="btn" style="width:100%;margin-top:12px" data-act="payslip" data-w="${id}" data-m="${ym}">${ic('file-text')}<span>Vedomostni ko‘rish</span></button></div>
+  <button class="btn hot big" data-act="newRequest">${ic('hand-coins')}<span>Avans yoki ruxsat so‘rash</span></button>
+  ${R.length ? `<div class="card"><h3>Zayavkalarim</h3>${R.map(r => `<div class="li"><div class="grow"><div class="t">${REQ[r.type]}${r.type === 'avans' ? ': ' + som(r.amount) : r.date ? ': ' + dName(r.date) : ''}</div>${r.text ? `<div class="mut small break">${esc(r.text)}</div>` : ''}</div><span class="tag ${r.status === 'ok' ? 'g' : r.status === 'no' ? 'r' : 'y'}">${r.status === 'ok' ? 'Tasdiqlandi' : r.status === 'no' ? 'Rad etildi' : 'Kutilmoqda'}</span></div>`).join('')}</div>` : ''}
+  ${st.ops.length ? `<div class="card"><h3>Avans, bonus, jarimalar</h3>${st.ops.map(c => `<div class="li"><div class="grow"><span class="tag ${CASH[c.type][1]}">${CASH[c.type][0]}</span> <span class="mut small">${dName(c.date)}</span>${c.note ? `<div class="small break" style="margin-top:3px">${esc(c.note)}</div>` : ''}</div><b class="money">${money(c.amount)}</b></div>`).join('')}</div>` : ''}
+  <div class="card"><h3>Menga berilgan instrumentlar</h3>${T.map(t => `<div class="li">${ic('wrench')}<div class="grow t">${esc(t.name)}</div><b>${t.holders[id].qty} ta</b></div>`).join('') || '<p class="mut">Sizga instrument biriktirilmagan.</p>'}</div>
+  ${deviceHtml()}<button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button>`);
+};
+
+/* ===================== 8. CHAT ===================== */
+let replyTo = null, drawnChat = '', rec = null;
+function msgPatch(chat, m) { return { [`messages/${chat}/${uid('m')}`]: { from: U.key, ts: now(), kind: 'text', text: '', ...m } }; }
+const curChat = () => myChats().find(c => c.peer === V.chat) || myChats()[0];
+VIEWS.chat = () => {
+  const C = myChats(), cur = curChat();
+  const po = $('#chatPeers'), sx = po.scrollLeft;
+  put(po, C.map(c => { const u = c.key === cur.key ? 0 : unread(c.key); return `<button class="peer ${c.key === cur.key ? 'on' : ''}" role="tab" aria-selected="${c.key === cur.key}" data-act="chatTo" data-p="${c.peer}">${c.peer === 'group' ? 'Umumiy gruppa' : esc(nameOf(c.peer))}${u ? `<b class="badge">${u}</b>` : ''}</button>`; }).join('')); po.scrollLeft = sx;
+  const M = msgs(cur.key).slice(-200), log = $('#chatLog'), byId = Object.fromEntries(M.map(m => [m.id, m]));
+  const near = log.scrollHeight - log.scrollTop - log.clientHeight < 160, switched = drawnChat !== cur.key, last = log._last || 0;
+  let day = ''; const items = [];
+  M.forEach(m => {
+    const d = dkey(m.ts); if (d !== day) items.push({ k: 'd' + d, html: `<div class="day-sep">${d === today() ? 'Bugun' : dName(d)}</div>` }); day = d;
+    const me = m.from === U.key, q = m.reply;
+    items.push({ k: m.id, html: `<div class="msg ${me ? 'me' : ''}">${!me && cur.key === 'group' ? `<div class="who">${esc(nameOf(m.from))}</div>` : ''}${m.report ? `<div class="rep-tag">${ic('badge-check', 1)}Atchot: ${esc(m.report)}</div>` : ''}${q ? `<div class="quote"><b>${esc(nameOf(q.from))}</b><br><span class="ellip" style="display:block">${esc((byId[q.id] || q).text || KIND[q.kind] || '')}</span></div>` : ''}${mediaHtml(m)}${m.text ? `<div class="break">${esc(m.text)}</div>` : ''}<div class="meta"><span class="num">${hm(m.ts)}</span><button data-act="reply" data-id="${m.id}" aria-label="Javob berish">${ic('reply', 1)}</button>${me || U.role === 'admin' ? `<button data-act="delMsg" data-id="${m.id}" aria-label="Xabarni o‘chirish">${ic('trash-2', 1)}</button>` : ''}</div></div>` });
+  });
+  if (!items.length) items.push({ k: 'none', html: `<div class="empty" style="margin:auto">${ic('message-circle')}<b>Xabar yo‘q</b>Birinchi bo‘lib yozing.</div>` });
+  if (switched) log.innerHTML = '';
+  putList(log, items);
+  if (!switched) M.filter(m => m.ts > last).forEach(m => { const n = $(`[data-k="${m.id}"]`, log); if (n) n.classList.add('new'); });
+  log._last = M.length ? M[M.length - 1].ts : 0; drawnChat = cur.key;
+  if (switched || near) scrollChat(true);
+  if (!document.hidden && unread(cur.key)) commit({ [`reads/${U.key}/c_${cur.key}`]: now() });
+};
+const KIND = { image: 'Rasm', video: 'Video', audio: 'Ovozli xabar' };
+function scrollChat() { const l = $('#chatLog'); requestAnimationFrame(() => { l.scrollTop = l.scrollHeight; }); }
+function setReply(m) {
+  replyTo = m; const b = $('#replyBar'); b.hidden = !m;
+  if (m) { b.innerHTML = `<div class="quote"><b>${esc(nameOf(m.from))}</b><br><span class="ellip" style="display:block">${esc(m.text || KIND[m.kind])}</span></div><button class="ibtn" data-act="noReply" aria-label="Javobni bekor qilish">${ic('x')}</button>`; $('#chatInput').focus(); }
+}
+const replyRef = () => replyTo ? { id: replyTo.id, from: replyTo.from, text: (replyTo.text || '').slice(0, 120), kind: replyTo.kind } : null;
+const inp = $('#chatInput');
+function sizeInput() { inp.style.height = 'auto'; inp.style.height = Math.min(120, inp.scrollHeight) + 'px'; const has = !!inp.value.trim(); $('#sendBtn').hidden = !has; $('#micBtn').hidden = has; }
+inp.addEventListener('input', sizeInput);
+inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && matchMedia('(pointer:fine)').matches) { e.preventDefault(); A.sendText(); } });
+
+async function recStart() {
+  if (!navigator.mediaDevices || !window.MediaRecorder) return toast('Bu brauzer ovoz yozishni qo‘llamaydi', 'err');
+  let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast('Mikrofonga ruxsat bering', 'err'); }
+  const type = ['audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+  const r = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : {}), chunks = [], t0 = Date.now(), chat = curChat().key, reply = replyRef();
+  r.ondataavailable = e => e.data.size && chunks.push(e.data);
+  r.onstop = () => {
+    clearInterval(rec.t); stream.getTracks().forEach(t => t.stop()); const keep = rec.keep, dur = (Date.now() - t0) / 1000; rec = null; $('#recRow').hidden = true; $('#composerRow').hidden = false;
+    if (keep && chunks.length && dur > .7) openPreview({ kind: 'audio', blob: new Blob(chunks, { type: (r.mimeType || 'audio/webm').split(';')[0] }), dur, target: { type: 'chat', chat, reply } });
+    else if (keep) toast('Juda qisqa bo‘ldi, qayta yozing');
+  };
+  rec = { r, keep: false, t: setInterval(() => { const s = (Date.now() - t0) / 1000; $('#recTime').textContent = mmss(s); if (s >= 180) { rec.keep = true; r.stop(); } }, 250) };
+  $('#recTime').textContent = '0:00'; $('#composerRow').hidden = true; $('#recRow').hidden = false; r.start(500);
+}
+let player = null;
+async function playVoice(d, btn) {
+  if (player && player.btn === btn) { player.a.paused ? player.a.play() : player.a.pause(); return; }
+  if (player) player.a.pause();
+  const bar = btn.parentElement.querySelector('.bar i'), icon = p => { btn.innerHTML = ic(p ? 'pause' : 'play'); };
+  try {
+    const a = new Audio(await mediaUrl(d.id)); player = { a, btn };
+    a.ontimeupdate = () => { if (isFinite(a.duration)) bar.style.width = a.currentTime / a.duration * 100 + '%'; };
+    a.onplay = () => icon(true); a.onpause = () => icon(false); a.onended = () => { icon(false); bar.style.width = '0'; player = null; };
+    await a.play();
+  } catch { toast('Ovozli xabar ochilmadi', 'err'); player = null; }
+}
+
+/* ===================== 9. AMALLAR VA FORMALAR ===================== */
+const formErr = (f, t) => { const e = $('.form-err', f); e.hidden = !t; e.textContent = t || ''; if (t) e.scrollIntoView({ block: 'nearest' }); return false; };
+function resetForm(id) { const f = $('#' + id); f.reset(); formErr(f, ''); return f; }
+const mval = (i, v) => { i.value = v ? money(v) : ''; };
+const wOpts = sel => workersOn().map(w => `<option value="${w.id}" ${w.id === sel ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+let orderGps = null;
+const showOrderGps = () => { $('#orderGpsText').textContent = orderGps ? `Belgilandi, radius ${orderGps.radius} m` : 'Belgilanmagan'; };
+const ruxLat = s => s.toLowerCase().replace(/[ʻ‘’'`]/g, '').replace(/[^a-z0-9]/g, '');
+function suggestLogin(name, self) { const base = ruxLat(name.trim().split(/\s+/)[0] || '') || 'ishchi'; let l = base, n = 2; while (loginTaken(l, self)) l = base + n++; return l; }
+function loginTaken(l, self) { const a = { ...defaults().auth, ...S.auth }; return [a.adminLogin, a.prorabLogin].some(x => x.toLowerCase() === l) || list(S.workers).some(w => !w.deleted && w.id !== self && String(w.login).toLowerCase() === l); }
+
+function orderForm(id) {
+  const f = resetForm('orderForm'), o = id ? S.orders[id] : null; f.elements.id.value = id || '';
+  $('#orderFormTitle').textContent = o ? 'Zakazni tahrirlash' : 'Yangi zakaz'; $('#orderSubmit').textContent = o ? 'O‘zgarishlarni saqlash' : 'Saqlash va ishchilarga yuborish';
+  $$('.money-only', f).forEach(e => { e.hidden = !canMoney(); }); $('#firstAdvField').hidden = !!o; $('#orderCalc').hidden = true;
+  if (o) { ['title', 'client', 'phone', 'deadline', 'address', 'note'].forEach(k => { f.elements[k].value = o[k] || ''; }); mval(f.elements.total, o.total); }
+  orderGps = o && o.gps ? { ...o.gps } : null; showOrderGps();
+  $('#orderWorkers').innerHTML = workersOn().length ? `<button type="button" class="chip" data-act="allWorkers">Hammasi</button>` + workersOn().map(w => `<label class="chip"><input type="checkbox" name="w" value="${w.id}" ${o && (o.workers || {})[w.id] ? 'checked' : ''}>${esc(w.name)}</label>`).join('') : '<span class="mut small">Avval ishchi qo‘shing</span>';
+  openSheet('sh-order');
+}
+function workerForm(id) {
+  const f = resetForm('workerForm'), w = id ? worker(id) : null, E = f.elements; E.id.value = id || '';
+  $('#workerFormTitle').textContent = w ? 'Ishchini tahrirlash' : 'Yangi ishchi'; $('#salaryDateLabel').textContent = w ? 'Yangi oylik qaysi sanadan' : 'Ish boshlagan sana';
+  E.date.value = w ? today().slice(0, 7) + '-01' : today(); E.salary.closest('.field').hidden = !canMoney(); 
+  if (w) { ['name', 'phone', 'position', 'card', 'login', 'pass', 'note'].forEach(k => { E[k].value = w[k] || ''; }); mval(E.salary, salaryAt(w, today())); }
+  else E.pass.value = String(1000 + Math.floor(Math.random() * 9000));
+  f.dataset.auto = w ? '' : '1'; salaryCalc(); openSheet('sh-worker');
+}
+function salaryCalc() { const v = digits($('#workerForm').elements.salary.value), c = $('#salaryCalc'), ym = today().slice(0, 7); c.hidden = !v; c.innerHTML = `1 kun: ${som(v / workdays(ym))} (${mName(ym)}da ${workdays(ym)} ish kuni)`; }
+function creds(id) {
+  const w = worker(id); if (!w) return;
+  openDyn('Login tayyor', () => `<p>${esc(w.name)} shu login va parol bilan kiradi:</p><div class="card"><div class="kv"><span>Login</span><span style="font-size:20px">${esc(w.login)}</span></div><div class="kv"><span>Parol</span><span style="font-size:20px">${esc(w.pass)}</span></div></div><button class="btn hot big" data-act="shareCreds" data-id="${id}">${ic('share-2')}<span>Ishchiga yuborish</span></button>`);
+}
+async function share(text, title) { if (navigator.share) { try { await navigator.share({ title, text }); } catch { /* bekor qilindi */ } return; } try { await navigator.clipboard.writeText(text); toast('Nusxa olindi, xohlagan joyga joylang'); } catch { toast('Nusxa olinmadi', 'err'); } }
+function cashForm(o = {}) {
+  const f = resetForm('cashForm'), E = f.elements; E.worker.innerHTML = wOpts(o.w); E.date.value = today(); E.month.value = o.m || today().slice(0, 7);
+  if (o.type) E.type.value = o.type; if (o.amount) mval(E.amount, o.amount); cashSync(); openSheet('sh-cash');
+}
+function cashSync() { const t = $('#cashForm').elements.type.value, w = !['kirim', 'chiqim'].includes(t); $('#cashWorkerField').hidden = !w; $('#cashMonthField').hidden = !w; $('#cashHint').textContent = { bonus: 'Bonus ishchi balansiga qo‘shiladi, kassadagi pulga tegmaydi.', jarima: 'Jarima ishchi balansidan ayriladi, kassadagi pulga tegmaydi.', avans: 'Kassadan chiqadi va ishchi oyligidan ayriladi.', oylik: 'Kassadan chiqadi va ishchi balansini yopadi.' }[t] || ''; }
+function manualForm(d = {}) { const f = resetForm('manualForm'), E = f.elements; if (!workersOn().length) return toast('Avval ishchi qo‘shing', 'err'); E.worker.innerHTML = wOpts(d.w); E.date.value = d.d || (view === 'davomat' ? V.date : today()); E.date.max = today(); manualCalc(); openSheet('sh-manual'); }
+function manualCalc() { const E = $('#manualForm').elements; if (!E.in.value || !E.out.value || !E.date.value) return; const a = at(E.date.value, E.in.value); let b = at(E.date.value, E.out.value); if (b <= a) b += 864e5; const h = (b - a) / 36e5, has = dayInfo(E.date.value, E.worker.value).shifts.length; $('#manualCalc').innerHTML = `${hText(h)} — <b>${stavkaFor(h)} kun</b>${b - a > 0 && E.out.value <= E.in.value ? ' (ertasi kuni ketgan)' : ''}${has ? '<br><span class="warn">Bu kunda yozuv bor, yangisi uning o‘rniga yoziladi.</span>' : ''}`; }
+async function dropMedia(id) { if (!id) return; const used = [...list(S.reports), ...Object.values(S.messages || {}).flatMap(list)].some(m => m.media === id); if (used) return; idbDo('readwrite', s => s.delete(id)); try { await http(`${DB_ROOT}/samrafMedia/${id}.json`, { method: 'DELETE' }); } catch { /* keyin tozalanadi */ } }
+
+const A = {
+  go: d => go(d.v), back: () => go(tabs().some(t => t.id === 'menyu') ? 'menyu' : tabs()[0].id), closeSheet: () => closeSheet(),
+  confirmNo: () => closeSheet('sh-confirm'), confirmYes: () => { const f = confirmFn; confirmFn = null; closeSheet('sh-confirm'); f && f(); },
+  togglePass: (d, b) => { const i = $('#passInput'), s = i.type === 'password'; i.type = s ? 'text' : 'password'; b.innerHTML = ic(s ? 'eye-off' : 'eye'); },
+  logout: () => ask('Ilovadan chiqasizmi?', 'Chiqish', logout),
+  openNotifs: () => { const seen = readTs('notif'); openDyn('Bildirishnomalar', () => { const N = myNotes().slice(0, 60); return N.length ? `<div>${N.map(noteRow).join('')}</div>` : `<div class="empty">${ic('bell')}<b>Hozircha jim</b>Yangi voqealar shu yerda chiqadi.</div>`; }); if (myNotes().some(n => n.ts > seen)) commit({ [`reads/${U.key}/notif`]: now() }); },
+  noteGo: d => { closeSheet('sh-dyn'); if (d.v && TITLES.hasOwnProperty(d.v)) go(d.v); },
+  /* davomat */
+  calDay: d => { V.date = d.d; render(true); }, calToday: () => { V.date = today(); V.ym = today().slice(0, 7); render(true); }, calMonth: d => { V.ym = addMonth(V.ym, +d.n); render(true); },
+  openDay: d => daySheet(d.w, d.d),
+  setStavka: d => commit({ [`attendance/${d.d}/${d.w}/override`]: d.v === 'auto' ? null : +d.v }),
+  zeroUnder: d => { const p = {}; workersOn().forEach(w => { const i = dayInfo(d.d, w.id); if (i.shifts.length && !i.open && i.hours < 2 && i.stavka > 0) p[`attendance/${d.d}/${w.id}/override`] = 0; }); commit(p); toast('2 soatga yetmaganlar 0 kun qilindi'); },
+  bossClose: d => { const s = S.attendance[d.d][d.w].shifts[d.id], e = d.d === today() ? now() : Math.max(s.in, at(d.d, cfg('workEnd'))); ask(`Smena ${hm(e)} da yopilsinmi?`, 'Yopish', () => commit({ [`attendance/${d.d}/${d.w}/shifts/${d.id}/out`]: e, ...note(d.w, `Boshliq ${dName(d.d)} smenangizni ${hm(e)} da yopdi`, 'kalendar') })); },
+  delShift: d => ask('Shu smena o‘chirilsinmi? Ish kuni qayta hisoblanadi.', 'O‘chirish', () => commit({ [`attendance/${d.d}/${d.w}/shifts/${d.id}`]: null })),
+  newManual: d => manualForm(d),
+  /* xarita */
+  pickWorkplace: () => openPicker({ title: 'Asosiy ish joyi', named: true, name: (S.workplace || {}).name || '', g: S.workplace, save: g => { commit({ workplace: { ...g, name: $('#pickerName').value.trim() || 'Asosiy ish joyi' }, ...Object.assign({}, ...workersOn().map(w => note(w.id, 'Boshliq asosiy ish joyini belgiladi', 'bugun'))) }); toast('Ish joyi saqlandi'); if (live) live.setView([g.lat, g.lng], 16); } }),
+  pickOrderGps: () => openPicker({ title: 'Zakaz joyi', g: orderGps, save: g => { orderGps = g; showOrderGps(); } }),
+  pickerHere: async (d, b) => { b.classList.add('busy'); try { const g = await getPos(); setPick(g.lat, g.lng, true); toast(`Joy aniqlandi (${g.acc} m aniqlikda)`); } catch (e) { toast(gpsErr(e), 'err'); } b.classList.remove('busy'); },
+  pickerSave: () => { if (!PK.g) return toast('Avval xaritadan joyni belgilang', 'err'); const g = { lat: PK.g.lat, lng: PK.g.lng, radius: +$('#pickerRadius').value }, s = PK.save; closeSheet('sh-picker'); s(g); },
+  flyTo: d => { if (live) { live.setView([+d.lat, +d.lng], 17); $('#liveMap').scrollIntoView({ block: 'center', behavior: 'smooth' }); } },
+  /* zakaz */
+  newOrder: () => orderForm(), editOrder: d => orderForm(d.id), openOrder: d => orderSheet(d.id), orderTab: d => { V.orderTab = d.v; render(true); },
+  allWorkers: (d, b) => { const c = $$('#orderWorkers input'), on = !c.every(x => x.checked); c.forEach(x => { x.checked = on; }); },
+  orderStatus: d => {
+    const o = S.orders[d.id]; if (!o || o.status === d.v) return;
+    const p = { [`orders/${d.id}/status`]: d.v }; if (d.v === 'done') p[`orders/${d.id}/doneAt`] = now();
+    if (isBoss()) Object.keys(o.workers || {}).filter(activeWorker).forEach(w => Object.assign(p, note(w, `“${o.title}”: ${STAT[d.v][0].toLowerCase()}`, 'ishlar'))); else Object.assign(p, note('boss', `${U.name}: “${o.title}” ${d.v === 'ready' ? 'tayyor bo‘ldi' : 'ishi boshlandi'}`, 'zakaz'));
+    commit(p); chime('ok'); toast(`Holati: ${STAT[d.v][0]}`);
+  },
+  delOrder: d => ask('Zakaz o‘chirilsinmi? Olingan avanslar kassada qoladi.', 'O‘chirish', () => { closeSheet('sh-dyn'); commit({ ['orders/' + d.id]: null }); toast('Zakaz o‘chirildi'); }),
+  newPay: d => { const f = resetForm('payForm'), o = S.orders[d.id], n = pays(o).length + 1; f.elements.orderId.value = d.id; f.elements.date.value = today(); $('#payTitle').textContent = n + '-avansni qabul qilish'; $('#payInfo').innerHTML = `${esc(o.title)}: qoldi ${som(o.total - paid(o))}`; openSheet('sh-pay'); },
+  delPay: d => ask('To‘lov o‘chirilsinmi? Kassadan ham olib tashlanadi.', 'O‘chirish', () => { const c = list(S.cash).find(x => x.payId === d.p); commit({ [`orders/${d.id}/payments/${d.p}`]: null, ...(c ? { ['cash/' + c.id]: null } : {}) }); }),
+  receipt: d => receipt(d.id), report: d => pickMedia('any', { type: 'report', orderId: d.id || '' }),
+  delReport: d => ask('Atchot o‘chirilsinmi?', 'O‘chirish', () => { const m = S.reports[d.id].media; commit({ ['reports/' + d.id]: null }); dropMedia(m); }),
+  paperPrint: () => { document.body.classList.add('printing'); setTimeout(() => { print(); document.body.classList.remove('printing'); }, 60); }, paperShare: () => share(paperText, paperName),
+  /* kassa */
+  newCash: () => cashForm(), cashMonth: d => { V.kYm = addMonth(V.kYm, +d.n); render(true); }, payslip: d => payslip(d.w, d.m), excel,
+  paySalary: d => { closeSheet('sh-paper'); cashForm({ type: 'oylik', w: d.w, m: d.m, amount: monthStats(d.w, d.m).net }); },
+  delCash: d => ask('Amaliyot o‘chirilsinmi?', 'O‘chirish', () => { const c = S.cash[d.id], p = { ['cash/' + d.id]: null }; if (c.orderId && c.payId && ((S.orders || {})[c.orderId] || {}).payments) p[`orders/${c.orderId}/payments/${c.payId}`] = null; commit(p); }),
+  barTip: (d, el) => { $$('.chart .hit').forEach(x => x.classList.toggle('on', x === el)); const [a, b, c] = d.t.split('|'); $('#barTip').innerHTML = tipText(esc(a), +b, +c); },
+  /* zayavka */
+  reqTab: d => { V.reqTab = d.v; render(true); }, newRequest: () => { const f = resetForm('requestForm'); f.elements.date.value = addDays(today(), 1); reqSync(); openSheet('sh-request'); },
+  decide: d => {
+    const r = S.requests[d.id]; if (!r || r.status !== 'pending') return; const ok = d.v === 'ok', p = { [`requests/${d.id}/status`]: d.v, [`requests/${d.id}/by`]: U.key };
+    if (ok && r.type === 'avans') p['cash/c_' + d.id] = { type: 'avans', amount: r.amount, workerId: r.workerId, date: today(), month: today().slice(0, 7), note: r.text || 'Zayavka bo‘yicha', ts: now(), by: U.key };
+    if (ok && r.type === 'ruxsat' && r.date) p[`plans/${r.date}/${r.workerId}`] = { v: 'no', reason: 'Ruxsat olgan', ts: now() };
+    Object.assign(p, note(r.workerId, `${REQ[r.type]} so‘rovingiz ${ok ? 'tasdiqlandi' : 'rad etildi'}${r.type === 'avans' ? ': ' + money(r.amount) + ' so‘m' : ''}`, 'men')); commit(p); toast(ok ? (r.type === 'avans' ? 'Tasdiqlandi va kassaga yozildi' : 'Tasdiqlandi') : 'Rad etildi');
+  },
+  /* instrument va ombor */
+  newTool: () => { resetForm('toolForm').elements.id.value = ''; $('#toolFormTitle').textContent = 'Yangi instrument'; openSheet('sh-tool'); },
+  editTool: d => { const f = resetForm('toolForm'), t = S.tools[d.id]; f.elements.id.value = d.id; ['name', 'qty', 'code'].forEach(k => { f.elements[k].value = t[k] ?? ''; }); $('#toolFormTitle').textContent = 'Instrumentni tahrirlash'; openSheet('sh-tool'); },
+  delTool: d => ask('Instrument ro‘yxatdan o‘chirilsinmi?', 'O‘chirish', () => commit({ ['tools/' + d.id]: null })),
+  giveTool: d => { if (!workersOn().length) return toast('Avval ishchi qo‘shing', 'err'); const f = resetForm('giveForm'), t = S.tools[d.id]; f.elements.id.value = d.id; f.elements.worker.innerHTML = wOpts(); f.elements.qty.max = free(t); $('#giveInfo').textContent = `${t.name}: omborda ${free(t)} ta bor`; openSheet('sh-give'); },
+  toolBack: d => { const t = S.tools[d.id], q = t.holders[d.w].qty; ask(`${nameOf(d.w)} ${q} ta “${t.name}”ni qaytardimi?`, 'Ha, qaytardi', () => commit({ [`tools/${d.id}/holders/${d.w}`]: null })); },
+  newMaterial: () => { resetForm('materialForm').elements.id.value = ''; $('#materialFormTitle').textContent = 'Yangi material'; openSheet('sh-material'); },
+  editMaterial: d => { const f = resetForm('materialForm'), m = S.materials[d.id]; f.elements.id.value = d.id; ['name', 'qty', 'unit', 'min'].forEach(k => { f.elements[k].value = m[k] ?? ''; }); $('#materialFormTitle').textContent = 'Materialni tahrirlash'; openSheet('sh-material'); openDel(d.id); },
+  stock: d => { const m = S.materials[d.id]; commit({ [`materials/${d.id}/qty`]: Math.max(0, +(Number(m.qty) + +d.n).toFixed(3)) }); },
+  delMaterial: d => ask('Material o‘chirilsinmi?', 'O‘chirish', () => { closeSheet('sh-material'); commit({ ['materials/' + d.id]: null }); }),
+  /* ishchilar */
+  newWorker: () => workerForm(), editWorker: d => workerForm(d.id), showCreds: d => creds(d.id),
+  shareCreds: d => { const w = worker(d.id); share(`SamRaf Davomat ilovasi\n${location.origin + location.pathname}\nLogin: ${w.login}\nParol: ${w.pass}`, 'SamRaf Davomat'); },
+  delWorker: d => ask(`${nameOf(d.id)} o‘chirilsinmi? U endi ilovaga kira olmaydi, eski hisoblari saqlanadi.`, 'O‘chirish', () => { const p = { [`workers/${d.id}/deleted`]: true }; Object.entries(S.orders || {}).forEach(([o, v]) => { if ((v.workers || {})[d.id] && isLive(v)) p[`orders/${o}/workers/${d.id}`] = null; }); commit(p); toast('Ishchi o‘chirildi'); }),
+  /* sozlama */
+  askNotif: async () => { const r = await Notification.requestPermission(); render(true); if (r === 'granted') { toast('Bildirishnomalar yoqildi'); sysNote('SamRaf Davomat', 'Bildirishnomalar shu ko‘rinishda keladi'); } },
+  install: () => { if (installEv) { installEv.prompt(); installEv = null; } else openDyn('Telefonga o‘rnatish', () => '<div class="card"><h3>iPhone</h3><p>Safari’da oching, pastdagi “Ulashish” tugmasini bosing, “Bosh ekranga qo‘shish”ni tanlang.</p></div><div class="card"><h3>Android</h3><p>Chrome’da oching, o‘ng yuqoridagi uch nuqtani bosing, “Ilovani o‘rnatish”ni tanlang.</p></div>'); },
+  refresh: () => { openStream(); pullStateFromFirebase(false).then(ok => ok || toast(SYNC_ERR[syncState] || SYNC_ERR.off, 'err')); },
+  backup: () => saveFile(`SamRaf_zaxira_${today()}.json`, JSON.stringify(S, null, 1), 'application/json'),
+  cleanMedia: () => ask('30 kundan eski rasm, video va ovozli xabarlar bazadan o‘chirilsinmi? Qaytarib bo‘lmaydi.', 'O‘chirish', () => { const lim = now() - 30 * 864e5, p = {}, ids = new Set(); list(S.reports).forEach(r => { if (r.ts < lim && r.media) { p['reports/' + r.id] = null; ids.add(r.media); } }); Object.keys(S.messages || {}).forEach(c => list(S.messages[c]).forEach(m => { if (m.ts < lim && m.media) { p[`messages/${c}/${m.id}`] = null; ids.add(m.media); } })); if (!ids.size) return toast('Eski media yo‘q'); commit(p); ids.forEach(dropMedia); toast(`${ids.size} ta fayl o‘chirildi`); }),
+  importOld: () => ask('Shu telefondagi eski ilova ma’lumotlari (ishchi, zakaz, davomat, kassa) qo‘shilsinmi?', 'Ko‘chirish', () => {
+    const g = k => lsGet(`sr_${k}_v4`, null), N = fromLegacy({ workers: g('workers') || [], attendance: g('attendance') || {}, orders: g('orders') || [], advances: g('advances') || [], generalExpenses: g('expenses') || [], inventory: g('inventory') || [], tools: g('tools') || [], workshopGPS: g('gps') }), p = {};
+    ['workers', 'orders', 'cash', 'materials', 'tools'].forEach(c => { for (const k in N[c]) if (!((S[c] || {})[k])) p[`${c}/${k}`] = N[c][k]; });
+    for (const d in N.attendance) for (const w in N.attendance[d]) if (!((S.attendance || {})[d] || {})[w]) p[`attendance/${d}/${w}`] = N.attendance[d][w];
+    if (N.workplace && !S.workplace) p.workplace = N.workplace;
+    commit(p); toast('Eski ma’lumotlar ko‘chirildi');
+  }),
+  /* ishchi */
+  plan: d => { if (d.v === 'no') { resetForm2('absentForm'); return openSheet('sh-absent'); } commit({ [`plans/${today()}/${U.key}`]: { v: 'yes', ts: now() }, ...note('boss', `${U.name} bugun ishga chiqadi`, 'davomat') }); toast('Boshliqqa yozildi'); },
+  checkIn, checkOut, wMonth: d => { V.wYm = addMonth(V.wYm, +d.n); V.wDate = V.wYm === today().slice(0, 7) ? today() : V.wYm + '-01'; render(true); }, wDay: d => { V.wDate = d.d; render(true); },
+  stillWorking: () => { local.snooze = Date.now() + 36e5; lsSet(LS_LOCAL, local); $('#banner').hidden = true; },
+  /* chat */
+  chatTo: d => { V.chat = d.p; setReply(null); render(true); },
+  sendText: () => { const t = inp.value.trim(); if (!t) return; const r = replyRef(); inp.value = ''; sizeInput(); setReply(null); commit(msgPatch(curChat().key, { text: t.slice(0, 4000), ...(r ? { reply: r } : {}) })); render(true); scrollChat(); },
+  reply: d => setReply({ ...S.messages[curChat().key][d.id], id: d.id }), noReply: () => setReply(null),
+  delMsg: d => ask('Xabar hammada o‘chirilsinmi?', 'O‘chirish', () => { const c = curChat().key, m = (S.messages[c] || {})[d.id]; commit({ [`messages/${c}/${d.id}`]: null }); if (m) dropMedia(m.media); }),
+  pickMedia: d => pickMedia(d.kind, { type: 'chat', chat: curChat().key, reply: replyRef() }),
+  recStart, recStop: () => { if (rec) { rec.keep = true; rec.r.stop(); } }, recCancel: () => { if (rec) { rec.keep = false; rec.r.stop(); } }, playVoice,
+  openMedia: async (d, b) => { const pl = $('.play', b); if (pl) { pl.classList.add('busy'); pl.innerHTML = ic('refresh-cw'); } try { const u = await mediaUrl(d.id); $('#zoomBox').innerHTML = d.kind === 'video' ? `<video src="${u}" controls autoplay playsinline></video>` : `<img src="${u}" alt="Rasm">`; openSheet('sh-zoom'); } catch { toast('Media ochilmadi', 'err'); } if (pl) { pl.classList.remove('busy'); pl.innerHTML = ic('play'); } },
+  previewCancel: () => closeSheet('sh-preview'), previewSend: sendPreview
+};
+function resetForm2(id) { $('#' + id).reset(); }
+function openDel(id) { let b = $('#matDel'); if (!b) { b = document.createElement('button'); b.type = 'button'; b.id = 'matDel'; b.className = 'btn danger'; b.dataset.act = 'delMaterial'; b.textContent = 'Materialni o‘chirish'; $('#materialForm .sheet-b').append(b); } b.dataset.id = id; b.hidden = false; }
+function reqSync() { const E = $('#requestForm').elements; $('#reqAmountField').hidden = E.type.value !== 'avans'; $('#reqDateField').hidden = E.type.value !== 'ruxsat'; }
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+  if (b.id !== 'matDel' && b.dataset.act === 'newMaterial' && $('#matDel')) $('#matDel').hidden = true;
+  const f = A[b.dataset.act]; if (f) { if (b.tagName !== 'A') e.preventDefault(); f(b.dataset, b, e); }
+});
+/* to'lqin effekti */
+document.addEventListener('pointerdown', e => { const b = e.target.closest('.btn,button.card,.forge-in'); if (!b || b.disabled) return; const r = b.getBoundingClientRect(), s = document.createElement('i'), z = Math.max(r.width, r.height) * 2.1; if (!b.classList.contains('btn')) return; s.className = 'rip'; s.style.cssText = `width:${z}px;height:${z}px;left:${e.clientX - r.left}px;top:${e.clientY - r.top}px`; b.append(s); setTimeout(() => s.remove(), 620); });
+/* pul maydonlari: 4500000 -> 4 500 000 */
+document.addEventListener('input', e => {
+  const i = e.target; if (!i.matches) return;
+  if (i.matches('[data-money]')) { const v = digits(i.value); i.value = v ? money(v) : ''; }
+  const f = i.form; if (!f) return; const fid = f.getAttribute('id');
+  if (fid === 'orderForm') { const t = digits(f.elements.total.value), a = f.elements.id.value ? paid(S.orders[f.elements.id.value] || {}) : digits(f.elements.advance.value), c = $('#orderCalc'); c.hidden = !t || !canMoney(); c.innerHTML = `Avansdan keyin qoladi: <b>${som(t - a)}</b>`; }
+  if (fid === 'workerForm') { const E = f.elements; if (i.name === 'name' && f.dataset.auto) E.login.value = i.value.trim() ? suggestLogin(i.value) : ''; if (i.name === 'login') f.dataset.auto = ''; if (i.name === 'salary') salaryCalc(); }
+  if (fid === 'manualForm') manualCalc();
+});
+document.addEventListener('change', e => { const i = e.target, fid = i.form && i.form.getAttribute('id'); if (fid === 'cashForm') cashSync(); if (fid === 'requestForm') reqSync(); if (fid === 'manualForm') manualCalc(); if (i.dataset && i.dataset.set) commit({ ['settings/' + i.dataset.set]: i.checked }); });
+
+const F = {
+  orderForm(f, E) {
+    const id = E.id.value || uid('o'), old = (S.orders || {})[E.id.value], title = E.title.value.trim(), client = E.client.value.trim(), total = digits(E.total.value), adv = digits(E.advance.value);
+    if (!title) return formErr(f, 'Zakaz nomini yozing'); if (!client) return formErr(f, 'Mijoz ismini yozing'); if (canMoney() && !total) return formErr(f, 'Kelishilgan summani yozing'); if (!old && adv > total && canMoney()) return formErr(f, 'Avans kelishilgan summadan katta');
+    const ws = Object.fromEntries($$('input[name=w]:checked', f).map(c => [c.value, true])), base = `orders/${id}/`, d = { title, client, phone: E.phone.value.trim(), deadline: E.deadline.value, address: E.address.value.trim(), note: E.note.value.trim(), gps: orderGps, workers: ws }, p = {};
+    if (old) { for (const k in d) p[base + k] = d[k] === null ? null : d[k]; if (canMoney()) p[base + 'total'] = total; }
+    else {
+      const o = { ...d, total: canMoney() ? total : 0, status: 'new', createdAt: now(), by: U.key };
+      if (adv && canMoney()) { const pid = uid('p'); o.payments = { [pid]: { amount: adv, date: today(), note: '', ts: now(), by: U.key } }; p['cash/c_' + pid] = { type: 'kirim', amount: adv, date: today(), note: `${title}: 1-avans`, orderId: id, payId: pid, ts: now(), by: U.key }; }
+      p['orders/' + id] = o;
+    }
+    const fresh = Object.keys(ws).filter(w => !old || !(old.workers || {})[w]); fresh.forEach(w => Object.assign(p, note(w, `Yangi ish: “${title}”${d.address ? ', ' + d.address : ''}`, 'ishlar')));
+    commit(p); chime('ok'); toast(old ? 'Zakaz yangilandi' : fresh.length ? `Zakaz ${fresh.length} ishchiga yuborildi` : 'Zakaz saqlandi'); return true;
+  },
+  payForm(f, E) {
+    const id = E.orderId.value, o = S.orders[id], a = digits(E.amount.value), left = o.total - paid(o); if (!a) return formErr(f, 'Summani yozing'); if (a > left) return formErr(f, `Qoldiqdan ko‘p: ko‘pi bilan ${money(left)} so‘m`);
+    const pid = uid('p'), date = E.date.value || today(), nt = E.note.value.trim(), n = pays(o).length + 1;
+    commit({ [`orders/${id}/payments/${pid}`]: { amount: a, date, note: nt, ts: now(), by: U.key }, ['cash/c_' + pid]: { type: 'kirim', amount: a, date, note: `${o.title}: ${n}-avans${nt ? ', ' + nt : ''}`, orderId: id, payId: pid, ts: now(), by: U.key } }); chime('ok'); toast('Qabul qilindi va kassaga yozildi'); return true;
+  },
+  workerForm(f, E) {
+    const id = E.id.value || uid('w'), old = worker(E.id.value), name = E.name.value.trim(), login = E.login.value.trim().toLowerCase(), pass = E.pass.value.trim(), sal = digits(E.salary.value), date = E.date.value || today();
+    if (!name) return formErr(f, 'Ismini yozing'); if (canMoney() && !sal) return formErr(f, 'Oylik maoshni yozing'); if (!login || !pass) return formErr(f, 'Login va parolni yozing'); if (loginTaken(login, id)) return formErr(f, 'Bu login band, boshqasini yozing');
+    const d = { name, login, pass, phone: E.phone.value.trim(), position: E.position.value.trim(), card: E.card.value.trim(), note: E.note.value.trim() }, p = {};
+    if (old) {
+      for (const k in d) p[`workers/${id}/${k}`] = d[k];
+      if (canMoney() && sal !== salaryAt(old, date)) { const h = { ...(old.salaryHistory || { '2000-01-01': old.salary || sal }) }; Object.keys(h).filter(k => k >= date).forEach(k => delete h[k]); h[date] = sal; p[`workers/${id}/salaryHistory`] = h; p[`workers/${id}/salary`] = sal; Object.assign(p, note(id, `Oyligingiz ${dName(date)}dan ${money(sal)} so‘m`, 'men')); }
+      commit(p); toast('Saqlandi');
+    } else { commit({ ['workers/' + id]: { ...d, salary: sal, startDate: date, createdAt: now() } }); setTimeout(() => creds(id), 60); }
+    return true;
+  },
+  manualForm(f, E) {
+    const w = E.worker.value, date = E.date.value; if (!date || !E.in.value || !E.out.value) return formErr(f, 'Sana va vaqtlarni to‘ldiring'); if (date > today()) return formErr(f, 'Kelajak kunni kiritib bo‘lmaydi');
+    const a = at(date, E.in.value); let b = at(date, E.out.value); if (b <= a) b += 864e5; const h = (b - a) / 36e5;
+    commit({ [`attendance/${date}/${w}`]: { shifts: { [uid('s')]: { in: a, out: b, manual: true, note: E.note.value.trim(), by: U.key, ts: now() } } }, ...note(w, `${dName(date)} uchun vaqtingiz kiritildi: ${E.in.value}–${E.out.value}, ${stavkaFor(h)} kun`, 'kalendar') }); toast('Yozib qo‘yildi'); return true;
+  },
+  cashForm(f, E) {
+    const type = E.type.value, a = digits(E.amount.value), w = !['kirim', 'chiqim'].includes(type), date = E.date.value || today(); if (!a) return formErr(f, 'Summani yozing'); if (w && !E.worker.value) return formErr(f, 'Ishchini tanlang');
+    commit({ ['cash/' + uid('c')]: { type, amount: a, date, note: E.note.value.trim(), ts: now(), by: U.key, ...(w ? { workerId: E.worker.value, month: E.month.value || date.slice(0, 7) } : {}) }, ...(w ? note(E.worker.value, `${CASH[type][0]}: ${money(a)} so‘m${E.note.value.trim() ? ' — ' + E.note.value.trim() : ''}`, 'men') : {}) }); chime('ok'); toast('Kassaga yozildi'); return true;
+  },
+  toolForm(f, E) { const id = E.id.value, n = E.name.value.trim(), q = Math.floor(+E.qty.value); if (!n) return formErr(f, 'Nomini yozing'); if (!(q > 0)) return formErr(f, 'Sonini yozing'); if (id) { const t = S.tools[id], g = t.qty - free(t); if (q < g) return formErr(f, `Ishchilarda ${g} ta bor, undan kam bo‘lmaydi`); } const b = `tools/${id || uid('t')}`; commit(id ? { [b + '/name']: n, [b + '/qty']: q, [b + '/code']: E.code.value.trim() } : { [b]: { name: n, qty: q, code: E.code.value.trim(), ts: now() } }); toast('Saqlandi'); return true; },
+  giveForm(f, E) { const t = S.tools[E.id.value], q = Math.floor(+E.qty.value), w = E.worker.value; if (!(q > 0)) return formErr(f, 'Sonini yozing'); if (q > free(t)) return formErr(f, `Omborda ${free(t)} ta bor`); commit({ [`tools/${E.id.value}/holders/${w}`]: { qty: (((t.holders || {})[w] || {}).qty || 0) + q, ts: now() }, ...note(w, `Sizga ${q} ta “${t.name}” berildi`, 'men') }); toast(`${nameOf(w)}ga berildi`); return true; },
+  materialForm(f, E) { const id = E.id.value, n = E.name.value.trim(); if (!n) return formErr(f, 'Nomini yozing'); commit({ ['materials/' + (id || uid('mt'))]: { name: n, qty: Math.max(0, +E.qty.value || 0), unit: E.unit.value, min: Math.max(0, +E.min.value || 0) } }); toast('Saqlandi'); return true; },
+  requestForm(f, E) { const type = E.type.value, a = digits(E.amount.value), text = E.text.value.trim(); if (type === 'avans' && !a) return formErr(f, 'Summani yozing'); if ((type === 'material' || type === 'boshqa') && !text) return formErr(f, 'Nima kerakligini yozing'); commit({ ['requests/' + uid('q')]: { workerId: U.key, type, amount: type === 'avans' ? a : 0, date: type === 'ruxsat' ? E.date.value : '', text, status: 'pending', ts: now() }, ...note('boss', `${U.name}: ${REQ[type].toLowerCase()} so‘radi${type === 'avans' ? ', ' + money(a) + ' so‘m' : ''}`, 'zayavka') }); toast('Boshliqqa yuborildi'); return true; },
+  absentForm(f, E) { const r = E.reason.value.trim(); commit({ [`plans/${today()}/${U.key}`]: { v: 'no', reason: r, ts: now() }, ...note('boss', `${U.name} bugun ishga chiqmaydi${r ? ': ' + r : ''}`, 'davomat') }); toast('Boshliqqa xabar berildi'); return true; },
+  authForm(f, E) {
+    const adm = U.role === 'admin', a = { ...defaults().auth, ...S.auth }; for (const k of adm ? ['adminLogin', 'adminPass', 'prorabLogin', 'prorabPass'] : ['prorabLogin', 'prorabPass']) { a[k] = k.endsWith('Login') ? E[k].value.trim().toLowerCase() : E[k].value.trim(); if (!a[k]) return formErr(f, 'Hamma maydonni to‘ldiring'); }
+    if (a.adminLogin.toLowerCase() === a.prorabLogin.toLowerCase() || list(S.workers).some(w => !w.deleted && [a.adminLogin, a.prorabLogin].includes(w.login))) return formErr(f, 'Bu login boshqa odamda bor'); formErr(f, ''); commit({ auth: a }); toast('Parollar saqlandi'); document.activeElement.blur(); return false;
+  }
+};
+document.addEventListener('submit', e => { const f = e.target, h = F[f.getAttribute('id')];   // f.id ishlatilmaydi: formada name="id" maydoni bor
+  if (!h) return; e.preventDefault(); if (h(f, f.elements) && f.closest('.sheet')) closeSheet(f.closest('.sheet').id); });
+
+/* ===================== 10. LOGIN, DOCK, BILDIRISHNOMA, ISHGA TUSHIRISH ===================== */
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const login = $('#loginInput').value.trim().toLowerCase(), pass = $('#passInput').value.trim(), err = $('#loginError'), btn = $('#loginBtn');
+  if (!login || !pass) { err.textContent = 'Login va parolni yozing'; err.hidden = false; return; }
+  err.hidden = true; btn.classList.add('busy');
+  const online = await pullStateFromFirebase(false, true);        // har safar eng yangi parollar olinadi
+  btn.classList.remove('busy');
+  const a = { ...defaults().auth, ...S.auth }; let key = null;
+  if (login === String(a.adminLogin).trim().toLowerCase() && pass === String(a.adminPass).trim()) key = 'admin';
+  else if (login === String(a.prorabLogin).trim().toLowerCase() && pass === String(a.prorabPass).trim()) key = 'prorab';
+  else { const w = list(S.workers).find(x => !x.deleted && String(x.login).trim().toLowerCase() === login && String(x.pass).trim() === pass); if (w) key = w.id; }
+  if (!key) { err.textContent = online ? 'Login yoki parol noto‘g‘ri' : `${SYNC_ERR[syncState] || SYNC_ERR.off}. Bu login shu telefonda saqlanmagan.`; err.hidden = false; $('.login-card').classList.add('shake'); setTimeout(() => $('.login-card').classList.remove('shake'), 500); return; }
+  if (!online) toast(`${SYNC_ERR[syncState] || SYNC_ERR.off}. Ma’lumot faqat shu telefonda saqlanadi.`, 'err');
+  lsSet(LS_SESS, { key }); $('#passInput').value = ''; start(key);
+});
+function start(key) {
+  U = { key, role: key === 'admin' || key === 'prorab' ? key : 'worker', name: nameOf(key) };
+  if (local.user !== key) { local = { user: key, notif: now(), msg: now() }; lsSet(LS_LOCAL, local); }
+  $('#login').hidden = true; $('#app').hidden = false; view = ''; go(tabs()[0].id); openStream(); syncClock(); flush(); setTimeout(housekeeping, 8000); requestAnimationFrame(setupGlass);
+}
+function logout() {
+  closeStream(); gpsStop(); if (rec) rec.r.stop(); while (openSheets().length) { if (P) P.busy = false; closeSheet(); }
+  localStorage.removeItem(LS_SESS); U = null; view = ''; document.body.classList.remove('chatting'); $('#banner').hidden = true; $('#app').hidden = true; $('#login').hidden = false; $$('.view').forEach(v => { v.classList.remove('on'); });
+}
+
+/* ---------- liquid glass dock ---------- */
+let dockSig = '';
+function drawDock() {
+  const T = tabs(), pend = isBoss() ? list(S.requests).filter(r => r.status === 'pending').length : 0, chat = myChats().reduce((s, c) => s + (view === 'chat' && c.key === curChat().key ? 0 : unread(c.key)), 0);
+  const act = Math.max(0, T.findIndex(t => t.id === view)), idx = T.some(t => t.id === view) ? act : T.length - 1, cnt = { chat, menyu: canMoney() ? pend : 0, zayavka: pend };
+  const sig = JSON.stringify([T.map(t => t.id), idx, cnt]); if (sig === dockSig && $('#dockItems').children.length) return; dockSig = sig;
+  $('#dock').style.setProperty('--n', T.length); $('#dock').style.setProperty('--p', idx);
+  const el = $('#dockItems'), ids = T.map(t => t.id).join();
+  if (el.dataset.ids !== ids) { el.dataset.ids = ids; el.innerHTML = T.map(t => `<button data-act="go" data-v="${t.id}">${ic(t.i)}<span>${t.t}</span></button>`).join(''); }
+  [...el.children].forEach((b, i) => { b.classList.toggle('on', i === idx); if (i === idx) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); const c = cnt[T[i].id] || 0; let k = $('.badge', b); if (c) { if (!k) { k = document.createElement('b'); k.className = 'badge'; b.append(k); } k.textContent = c > 99 ? '99+' : c; } else if (k) k.remove(); });
+}
+(() => {                                     // barmoq bilan surib bo'lim almashtirish
+  const d = $('#dock'); let s = null;
+  const pos = x => { const r = d.getBoundingClientRect(), n = tabs().length, w = (r.width - 10) / n; return Math.max(0, Math.min(n - 1, (x - r.left - 5) / w - .5)); };
+  d.addEventListener('pointerdown', e => { s = { x: e.clientX, lx: e.clientX, on: false }; });
+  d.addEventListener('pointermove', e => {
+    if (!s) return; if (!s.on && Math.abs(e.clientX - s.x) > 7) { s.on = true; d.classList.add('drag'); d.setPointerCapture(e.pointerId); }
+    if (!s.on) return; const v = Math.min(1, Math.abs(e.clientX - s.lx) / 14); s.lx = e.clientX;
+    const q = pos(e.clientX); [...$('#dockItems').children].forEach((b, i) => b.classList.toggle('on', i === Math.round(q))); d.style.setProperty('--p', q); d.style.setProperty('--sx', 1.06 + v * .18); d.style.setProperty('--sy', 1.06 - v * .12);
+  });
+  const end = e => { if (!s) return; const was = s.on; s = null; if (!was) return; d.classList.remove('drag'); d.style.setProperty('--sx', 1); d.style.setProperty('--sy', 1); dockSig = ''; const i = Math.round(pos(e.clientX)); navigator.vibrate && navigator.vibrate(8); go(tabs()[i].id); const stop = c => { c.stopPropagation(); c.preventDefault(); }; d.addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => d.removeEventListener('click', stop, true), 60); };
+  d.addEventListener('pointerup', end); d.addEventListener('pointercancel', end);
+})();
+function setupGlass() {                      // Chromium: chetlarida nur sinadigan haqiqiy shisha; Safari: xira shisha
+  const d = $('#dock'); if (!navigator.userAgentData || !d.offsetWidth || matchMedia('(prefers-reduced-transparency:reduce)').matches) return;
+  const w = d.offsetWidth, h = d.offsetHeight, R = h / 2, B = 20, c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'), im = g.createImageData(w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const cx = Math.max(R, Math.min(w - R, x)), dx = x - cx, dy = y - R, l = Math.hypot(dx, dy) || 1, e = R - l, k = e < B ? (1 - Math.max(0, e) / B) ** 2 : 0, i = (y * w + x) * 4;
+    im.data[i] = 128 - dx / l * k * 127; im.data[i + 1] = 128 - dy / l * k * 127; im.data[i + 2] = 128; im.data[i + 3] = 255;
+  }
+  g.putImageData(im, 0, 0); let s = $('#lgsvg'); if (!s) { s = document.createElement('div'); s.id = 'lgsvg'; s.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden'; document.body.append(s); }
+  s.innerHTML = `<svg width="0" height="0"><filter id="lgf" x="0" y="0" width="${w}" height="${h}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feImage href="${c.toDataURL()}" x="0" y="0" width="${w}" height="${h}" result="m"/><feDisplacementMap in="SourceGraphic" in2="m" scale="46" xChannelSelector="R" yChannelSelector="G"/></filter></svg>`;
+  d.style.setProperty('--lg', 'blur(7px) url(#lgf) saturate(1.8) brightness(.72)'); d.classList.add('refract');
+}
+let rsT = 0; addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(setupGlass, 250); });
+
+/* ---------- bildirishnomalar ---------- */
+async function sysNote(title, body, v) { if (!('Notification' in window) || Notification.permission !== 'granted') return; try { const r = await navigator.serviceWorker.ready; r.showNotification(title, { body, icon: 'icon-192.png', badge: 'icon-192.png', tag: 'samraf-' + (v || 'x'), renotify: true, vibrate: [90, 50, 90], data: { view: v || '' } }); } catch { /* qo'llanmaydi */ } }
+function incoming() {
+  const N = myNotes().filter(n => n.ts > (local.notif || 0)), M = myChats().flatMap(c => msgs(c.key).filter(m => m.from !== U.key && !m.report && m.ts > (local.msg || 0)).map(m => ({ ...m, chat: c }))).filter(m => document.hidden || !(view === 'chat' && curChat().key === m.chat.key));
+  local.notif = Math.max(local.notif || 0, ...N.map(n => n.ts)); local.msg = Math.max(local.msg || 0, ...myChats().flatMap(c => msgs(c.key).map(m => m.ts))); lsSet(LS_LOCAL, local);
+  const all = [...N.map(n => ({ ts: n.ts, t: n.text, v: n.view, h: 'SamRaf Davomat' })), ...M.map(m => ({ ts: m.ts, t: `${nameOf(m.from)}: ${m.text || KIND[m.kind]}`, v: 'chat', h: m.chat.peer === 'group' ? 'Umumiy gruppa' : 'Yangi xabar' }))].sort((a, b) => a.ts - b.ts);
+  if (!all.length) return; const l = all[all.length - 1];
+  chime('msg'); toast(all.length > 3 ? `${all.length} ta yangi xabar bor` : l.t); if (document.hidden) all.slice(-3).forEach(x => sysNote(x.h, x.t, x.v));
+}
+function housekeeping() {                    // baza shishib ketmasligi uchun eskilarini tozalash
+  if (!U || U.role !== 'admin' || !synced || syncState !== 'on') return; const p = {}, ids = [];
+  list(S.notifications).sort((a, b) => b.ts - a.ts).slice(400).forEach(n => { p['notifications/' + n.id] = null; });
+  Object.keys(S.messages || {}).forEach(c => msgs(c).slice(0, -500).forEach(m => { p[`messages/${c}/${m.id}`] = null; if (m.media) ids.push(m.media); }));
+  if (Object.keys(p).length) { commit(p); ids.forEach(dropMedia); }
+}
+
+/* ---------- har soniyada ---------- */
+let lastDay = today(), lastMin = '', alarmAt = 0;
+setInterval(() => {
+  if (!U) return; const t = now(), min = hm(t);
+  if (today() !== lastDay) { const o = lastDay; lastDay = today(); if (V.date === o) { V.date = lastDay; V.ym = lastDay.slice(0, 7); } if (V.wDate === o) { V.wDate = lastDay; V.wYm = lastDay.slice(0, 7); } render(); }
+  if (min !== lastMin) { lastMin = min; const c = $('#clock'); if (c) c.textContent = min; if (view === 'davomat' && !document.hidden) render(); }
+  if (U.role !== 'worker') return;
+  const os = openShift(U.key);
+  if (os && view === 'bugun') {
+    const h = os.info.hours, tm = $('#timer'); if (tm) { tm.textContent = hms(h * 36e5); $('#stv').textContent = os.info.stavka + ' kun'; $('#ringVal').style.strokeDashoffset = RC * (1 - Math.min(1, Math.max(.004, h / RMAX))); if (new Date(t).getSeconds() === 0) render(); }
+  }
+  const end = os && at(os.date, cfg('workEnd')), due = os && os.shift.in < end && t >= end && Date.now() > (local.snooze || 0), b = $('#banner');
+  if (due && b.hidden) { b.innerHTML = `<p>Soat ${cfg('workEnd')} dan o‘tdi. Ishdan ketdingizmi?</p><div class="row"><button class="btn hot grow" data-act="checkOut">Ishdan ketdim</button><button class="btn grow" data-act="stillWorking">Hali ishlayapman</button></div>`; b.hidden = false; }
+  if (due && Date.now() - alarmAt > 9e5) { alarmAt = Date.now(); chime('alarm'); navigator.vibrate && navigator.vibrate([200, 100, 200]); if (document.hidden) sysNote('Ish vaqti tugadi', 'Ketgan bo‘lsangiz “Ishdan ketdim” tugmasini bosing', 'bugun'); }
+  if (!due && !b.hidden) b.hidden = true;
+}, 1000);
+setInterval(reconnect, 20000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) return gpsStop(); reconnect(); if (view === 'bugun') gpsStart(); render(); });
+addEventListener('online', () => { flush(); openStream(); }); addEventListener('offline', () => setSync('off'));
+
+/* ---------- klaviatura ochilganda dock yashirinadi ---------- */
+const vv = window.visualViewport; let fullH = innerHeight;
+function kb() { const h = vv ? vv.height : innerHeight; fullH = Math.max(fullH, h); document.documentElement.style.setProperty('--vvh', h + 'px'); const on = fullH - h > 140 && /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName); document.body.classList.toggle('kb', on); if (view === 'chat') { if (vv && on) scrollTo(0, 0); scrollChat(); } }
+if (vv) { vv.addEventListener('resize', kb); vv.addEventListener('scroll', () => { if (view === 'chat' && document.body.classList.contains('kb')) scrollTo(0, 0); }); } addEventListener('orientationchange', () => { fullH = 0; setTimeout(kb, 400); }); kb();
+
+let installEv = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; });
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', e => { if (U && e.data && e.data.view) go(e.data.view); });
+}
+(() => { const s = lsGet(LS_SESS, null); if (s && s.key && (s.key === 'admin' || s.key === 'prorab' || activeWorker(s.key))) { start(s.key); setTimeout(() => { if (syncState !== 'on') pullStateFromFirebase(true); }, 5000); } else $('#login').hidden = false; })();
