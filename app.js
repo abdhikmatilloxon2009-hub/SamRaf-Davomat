@@ -723,7 +723,7 @@ $$('.sheet').forEach(sh => {
   h.addEventListener('pointermove', e => {
     if (!s) return; const d = e.clientY - s.y; if (!s.on && Math.abs(d) < 5) return;
     s.on = true; s.d = d; s.v = .7 * (e.clientY - s.ly) / Math.max(1, e.timeStamp - s.t) + .3 * s.v; s.ly = e.clientY; s.t = e.timeStamp;
-    p.classList.add('drag'); p.style.transform = `translateY(${d > 0 ? d : -2.2 * Math.sqrt(-d)}px)`; sh.style.backgroundColor = `rgba(7,8,9,${.68 * (1 - Math.min(1, Math.max(0, d) / p.offsetHeight))})`;
+    p.classList.add('drag'); p.style.transform = `translateY(${d > 0 ? d : -2.2 * Math.sqrt(-d)}px)`; sh.style.backgroundColor = `rgba(2,4,18,${.68 * (1 - Math.min(1, Math.max(0, d) / p.offsetHeight))})`;
   });
   const end = e => {
     if (!s) return; const { d, on } = s, v = e.timeStamp - s.t > 80 ? 0 : s.v; s = null; if (!on) return;
@@ -1057,7 +1057,7 @@ async function saveFile(name, body, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 9000);
 }
 function excel() {
-  const ym = V.kYm, dn = daysIn(ym), n = v => `<td style="mso-number-format:'\\#\\,\\#\\#0'">${Math.round(v)}</td>`, x = v => `<td>${v}</td>`, t = v => `<td style="mso-number-format:'\\@'">${esc(v)}</td>`, h = a => `<tr>${a.map(v => `<th style="background:#1C1E21;color:#ffffff">${v}</th>`).join('')}</tr>`;
+  const ym = V.kYm, dn = daysIn(ym), n = v => `<td style="mso-number-format:'\\#\\,\\#\\#0'">${Math.round(v)}</td>`, x = v => `<td>${v}</td>`, t = v => `<td style="mso-number-format:'\\@'">${esc(v)}</td>`, h = a => `<tr>${a.map(v => `<th style="background:#0B1328;color:#ffffff">${v}</th>`).join('')}</tr>`;
   const ws = list(S.workers).map(w => ({ w, s: monthStats(w.id, ym) })).filter(q => !q.w.deleted || q.s.days.length || q.s.ops.length), C = list(S.cash).filter(c => c.date.startsWith(ym)).sort((a, b) => a.date.localeCompare(b.date));
   const tot = k => ws.reduce((s, q) => s + q.s[k], 0);
   saveFile(`SamRaf_${ym}.xls`, `\ufeff<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body>
@@ -1094,9 +1094,9 @@ function drawGps() {
   if (btn) { btn.disabled = !has || (n && !inside(n)); const t = $('.lbl', btn); if (t) t.textContent = btn.disabled ? 'Ish joyida emassiz' : 'Ishga keldim'; }
 }
 /* Ish vaqti — payvand choki. To'liq aylana 13 soat, har 6 daqiqada bitta donacha.
-   HEAT: donacha qo'yilganiga qancha bo'lsa, rangi shunga qarab soviydi: oq-issiq, cho'g', kulrang po'lat. */
+   HEAT: donacha qo'yilganiga qancha bo'lsa, rangi shunga qarab soviydi: oq-issiq, tilla, ko'kish po'lat. */
 const RMAX = 13, RN = 130, SEG = [[2, .5], [5.5, 1], [10.5, 1.25], [12.5, 1.5]];
-const HEAT = [[0, 255, 246, 226], [1, 255, 226, 158], [3, 255, 190, 94], [8, 255, 146, 58], [17, 226, 104, 46], [29, 172, 99, 74], [46, 146, 138, 146], [70, 172, 179, 187]];
+const HEAT = [[0, 255, 246, 226], [1, 255, 236, 178], [3, 255, 214, 118], [8, 246, 186, 74], [17, 224, 162, 58], [29, 180, 139, 82], [46, 146, 144, 152], [70, 163, 172, 196]];
 const heat = a => { let i = 1; while (i < HEAT.length - 1 && a > HEAT[i][0]) i++; const p = HEAT[i - 1], q = HEAT[i], t = Math.min(1, (a - p[0]) / (q[0] - p[0])); return `rgb(${[1, 2, 3].map(k => Math.round(p[k] + (q[k] - p[k]) * t))})`; };
 const beads = h => h > 0 ? Math.max(1, Math.min(RN, Math.round(h * 10))) : 0;
 const rim = (r, h) => { const a = (h / RMAX * 360 - 90) * Math.PI / 180; return `${(160 + r * Math.cos(a)).toFixed(1)} ${(160 + r * Math.sin(a)).toFixed(1)}`; };
@@ -1106,7 +1106,7 @@ function weldSvg(h, live) {
   let base = '', b = '';
   for (let i = 0; i < RMAX; i++) if (!SEG.some(x => Math.abs(x[0] - i) < .6)) base += `<path class="tk" d="M${rim(142.5, i)}L${rim(146, i)}"/>`;
   SEG.forEach(([t, v]) => { const on = h >= t ? ' on' : '', [x, y] = rim(162, t).split(' '); base += `<path class="tk k${on}" d="M${rim(142, t)}L${rim(148, t)}"/><text class="lab${on}" x="${x}" y="${+y + 5}">${v}</text>`; });
-  base += '<circle cx="160" cy="160" r="126" fill="none" stroke="#24282C" stroke-width="26"/><circle cx="160" cy="160" r="126" fill="none" stroke="#0C0E10" stroke-width="21"/><circle cx="160" cy="160" r="136.8" fill="none" stroke="url(#wRim)" stroke-width="1.3"/>';
+  base += '<circle cx="160" cy="160" r="126" fill="none" stroke="#19223D" stroke-width="26"/><circle cx="160" cy="160" r="126" fill="none" stroke="#04091A" stroke-width="21"/><circle cx="160" cy="160" r="136.8" fill="none" stroke="url(#wRim)" stroke-width="1.3"/>';
   for (let i = 0; i < n; i++) b += `<use href="#wBead" fill="${heat(live ? n - 1 - i : 99)}" transform="rotate(${((i + .5) * 360 / RN).toFixed(1)} 160 160)"/>`;
   return `<svg class="weld" viewBox="0 0 320 320" aria-hidden="true">${base}</svg>${n ? `<div class="beads"><svg viewBox="0 0 320 320" aria-hidden="true">${b}${arc(118.6, 5, '#120A04', .4)}${arc(134, 3.4, '#120A04', .34)}${arc(128.6, 1.5, '#fff', .3)}</svg></div>` : ''}`;
 }
