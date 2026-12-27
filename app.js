@@ -271,6 +271,9 @@ const workersOn = () => list(S.workers).filter(w => !w.deleted).sort((a, b) => S
 const nameOf = k => k === 'admin' ? 'Boshliq' : k === 'prorab' ? 'Prorab' : (worker(k) || {}).name || 'O‘chirilgan ishchi';
 const ava = (id, n = nameOf(id)) => `<span class="ava" aria-hidden="true">${esc(n.split(/\s+/).map(x => x[0] || '').join('').slice(0, 2).toUpperCase())}</span>`;
 
+/* odam atrofidagi kichik halqa: to'liq aylana — 13 soat */
+const dial = (id, h, live) => `<span class="dial${live ? ' live' : ''}" style="--a:${Math.round(Math.min(360, live ? Math.max(7, h / RMAX * 360) : h / RMAX * 360))}deg">${ava(id)}</span>`;
+
 const stavkaFor = h => h < 2 ? 0 : h < 5.5 ? 0.5 : h < 10.5 ? 1 : h < 12.5 ? 1.25 : 1.5;
 const STUCK = 18 * 36e5;                   // 18 soatdan ortiq ochiq qolgan smena — "ketish belgilanmagan"
 
@@ -435,7 +438,7 @@ function openPreview(p) {
   $('#previewText').placeholder = p.target.type === 'report' ? 'Bugun nima ish qildingiz?' : 'Izoh yozish shart emas';
   openSheet('sh-preview');
 }
-function dropPreview() { if (P) URL.revokeObjectURL(P.url); P = null; $('#previewBox').innerHTML = ''; }
+function dropPreview() { if (P) URL.revokeObjectURL(P.url); P = null; const m = $('#previewBox video,#previewBox audio'); if (m) m.pause(); setTimeout(() => { if (!P) $('#previewBox').innerHTML = ''; }, 300); }
 async function sendPreview() {
   if (!P || P.busy) return;
   P.busy = true; const p = P, btn = $('#previewSendBtn'), bar = $('#previewProg'), text = $('#previewText').value.trim();
@@ -463,7 +466,7 @@ function chime(kind = 'msg') {
   seq.forEach((f, i) => { const o = a.createOscillator(), g = a.createGain(), t = a.currentTime + i * .15; o.frequency.value = f; o.type = kind === 'alarm' ? 'triangle' : 'sine'; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(kind === 'alarm' ? .35 : .16, t + .02); g.gain.exponentialRampToValueAtTime(.001, t + .3); o.connect(g).connect(a.destination); o.start(t); o.stop(t + .32); });
 }
 let toastT = 0;
-function toast(text, cls = '') { const t = $('#toast'); t.textContent = text; t.className = 'toast on ' + cls; clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), cls === 'err' ? 5000 : 3200); }
+function toast(text, cls = '') { const t = $('#toast'); t.innerHTML = `${ic(cls === 'err' ? 'triangle-alert' : cls === 'note' ? 'bell' : 'circle-check')}<span></span>`; t.lastChild.textContent = text; t.className = 'toast on ' + cls; clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), cls === 'err' ? 5000 : 3200); }
 
 /* ---------- modal oynalar ---------- */
 let stackZ = 50, guard = false;
@@ -477,7 +480,7 @@ function openSheet(id) {
 function closeSheet(id) {
   const all = openSheets(), s = id ? $('#' + id) : all[all.length - 1]; if (!s || s.hidden) return;
   if (s.id === 'sh-preview') { if (P && P.busy) return; dropPreview(); }
-  if (s.id === 'sh-zoom') $('#zoomBox').innerHTML = '';
+  if (s.id === 'sh-zoom') { const v = $('#zoomBox video'); if (v) v.pause(); setTimeout(() => { if (s.hidden) $('#zoomBox').innerHTML = ''; }, 300); }
   if (s.id === 'sh-dyn') dyn = null;
   s.hidden = true;
   if (!openSheets().length) { document.body.style.overflow = ''; stackZ = 50; }
@@ -489,6 +492,23 @@ addEventListener('popstate', () => {
 });
 addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 $('#sheets').addEventListener('click', e => { if (e.target.classList.contains('sheet') && !e.target.classList.contains('center') && e.target.id !== 'sh-preview' && !$('form.panel', e.target)) closeSheet(e.target.id); });
+/* tepasidan ushlab pastga tortib yopish. Yozuv kiritiladigan oynalarda yo'q: yozilgani yo'qolmasin */
+$$('.sheet').forEach(sh => {
+  const p = $('.panel', sh); if (!p || p.tagName === 'FORM' || sh.id === 'sh-preview' || sh.id === 'sh-confirm') return;
+  const h = $('.sheet-h', p); let s = null; p.classList.add('grab');
+  h.addEventListener('pointerdown', e => { if (e.target.closest('button') || matchMedia('(min-width:700px)').matches) return; s = { y: e.clientY, ly: e.clientY, t: e.timeStamp, d: 0, v: 0, on: false }; h.setPointerCapture(e.pointerId); });
+  h.addEventListener('pointermove', e => {
+    if (!s) return; const d = e.clientY - s.y; if (!s.on && Math.abs(d) < 5) return;
+    s.on = true; s.d = d; s.v = .7 * (e.clientY - s.ly) / Math.max(1, e.timeStamp - s.t) + .3 * s.v; s.ly = e.clientY; s.t = e.timeStamp;
+    p.classList.add('drag'); p.style.transform = `translateY(${d > 0 ? d : -2.2 * Math.sqrt(-d)}px)`; sh.style.backgroundColor = `rgba(7,8,9,${.68 * (1 - Math.min(1, Math.max(0, d) / p.offsetHeight))})`;
+  });
+  const end = e => {
+    if (!s) return; const { d, on } = s, v = e.timeStamp - s.t > 80 ? 0 : s.v; s = null; if (!on) return;
+    p.classList.remove('drag'); p.style.transform = ''; sh.style.backgroundColor = '';
+    if (e.type === 'pointerup' && d > 0 && v > -.15 && (v > .5 || d > p.offsetHeight * .42)) closeSheet(sh.id);
+  };
+  h.addEventListener('pointerup', end); h.addEventListener('pointercancel', end);
+});
 let dyn = null;
 function openDyn(title, fn) { dyn = { title, fn }; drawDyn(); openSheet('sh-dyn'); }
 function drawDyn() { if (!dyn) return; const h = dyn.fn(); if (h === null) return closeSheet('sh-dyn'); $('#dynTitle').textContent = typeof dyn.title === 'function' ? dyn.title() : dyn.title; put($('#dynBody'), h); }
@@ -504,10 +524,15 @@ const tabs = () => isBoss()
   ? [{ id: 'davomat', t: 'Davomat', i: 'calendar-days' }, { id: 'zakaz', t: 'Zakazlar', i: 'clipboard-list' }, { id: 'chat', t: 'Chat', i: 'message-circle' }, canMoney() ? { id: 'kassa', t: 'Kassa', i: 'wallet' } : { id: 'zayavka', t: 'Zayavka', i: 'inbox' }, { id: 'menyu', t: 'Menyu', i: 'layout-grid' }]
   : [{ id: 'bugun', t: 'Bugun', i: 'hammer' }, { id: 'kalendar', t: 'Kalendar', i: 'calendar-days' }, { id: 'ishlar', t: 'Ishlar', i: 'clipboard-list' }, { id: 'chat', t: 'Chat', i: 'message-circle' }, { id: 'men', t: 'Hisobim', i: 'wallet' }];
 
+let enterT = 0;
+addEventListener('scroll', () => document.body.classList.toggle('sc', scrollY > 6), { passive: true });
 function go(id) {
   if (!TITLES.hasOwnProperty(id)) return;
-  const same = view === id; view = id;
+  const same = view === id, T = tabs(), from = T.findIndex(t => t.id === view), to = T.findIndex(t => t.id === id);
+  document.documentElement.style.setProperty('--dir', !view ? 0 : from < 0 ? -1 : to < 0 ? 1 : Math.sign(to - from));
+  view = id;
   $$('.view').forEach(v => { const on = v.id === 'v-' + id; v.classList.toggle('on', on); v.classList.toggle('enter', on && !same); });
+  clearTimeout(enterT); enterT = setTimeout(() => $$('.view.enter').forEach(v => v.classList.remove('enter')), 1400);
   document.body.classList.toggle('chatting', id === 'chat');
   $('#backBtn').hidden = tabs().some(t => t.id === id);
   if (!same) scrollTo(0, 0);
@@ -554,35 +579,37 @@ const shiftText = i => i.shifts.map(s => `${hm(s.in)}–${s.out ? hm(s.out) : i.
 
 VIEWS.davomat = el => {
   const ws = workersOn(), t = today(), d = V.date, ym = V.ym;
-  const inNow = ws.filter(w => openShift(w.id)).length, came = ws.filter(w => dayInfo(t, w.id).shifts.length).length;
+  const crew = ws.map(w => { const os = openShift(w.id); return { w, os, i: dayInfo(os ? os.date : t, w.id), p: planOf(t, w.id) }; }).sort((a, b) => !!b.os - !!a.os || b.i.hours - a.i.hours);
+  const inNow = crew.filter(c => c.os).length, came = ws.filter(w => dayInfo(t, w.id).shifts.length).length;
   const pend = list(S.requests).filter(r => r.status === 'pending').length;
+  const mate = ({ w, os, i, p }) => { const st = os ? `${hm(os.shift.in)} dan` : i.shifts.length || i.manual ? `${i.stavka} kun` : p ? (p.v === 'yes' ? 'chiqadi' : '<span class="bad">chiqmaydi</span>') : 'kelmagan'; return `<button class="mate ${os || i.shifts.length ? '' : 'off'}" data-act="openNow" data-w="${w.id}" data-d="${os ? os.date : t}">${dial(w.id, i.hours, !!os)}<b class="ellip">${esc(w.name.split(' ')[0])}</b><small>${st}</small></button>`; };
   let cells = '';
   for (let n = 1; n <= daysIn(ym); n++) {
-    const k = `${ym}-${pad(n)}`, c = Object.keys((S.attendance || {})[k] || {}).filter(w => { const i = dayInfo(k, w); return i.shifts.length || i.stavka > 0; }).length;
-    cells += `<button data-act="calDay" data-d="${k}" class="${c ? (c >= ws.length ? 'full' : 'came') : ''} ${wday(k) === 0 ? 'sun' : ''} ${k > t ? 'fut' : ''} ${k === t ? 'today' : ''} ${k === d ? 'sel' : ''}" aria-label="${dName(k)}, ${c} ishchi">${n}<small>${c || ''}</small></button>`;
+    const k = `${ym}-${pad(n)}`, c = Object.keys((S.attendance || {})[k] || {}).filter(w => { const i = dayInfo(k, w); return i.shifts.length || i.stavka > 0; }).length, q = c / (ws.length || 1);
+    cells += `<button data-act="calDay" data-d="${k}" class="${c ? (q >= 1 ? 'k3' : 'k1') : ''} ${wday(k) === 0 ? 'sun' : ''} ${k > t ? 'fut' : ''} ${k === t ? 'today' : ''} ${k === d ? 'sel' : ''}" aria-label="${dName(k)}, ${c} ishchi">${n}<small>${c || ''}</small></button>`;
   }
   const shown = list(S.workers).filter(w => !w.deleted || dayInfo(d, w.id).rec).sort((a, b) => a.name.localeCompare(b.name));
   const under = shown.filter(w => { const i = dayInfo(d, w.id); return i.shifts.length && !i.open && i.hours < 2 && i.stavka > 0; });
   const rows = shown.map(w => {
-    const i = dayInfo(d, w.id), p = planOf(d, w.id), past = d < t;
-    const st = i.open ? '<span class="tag g">Ishda</span>' : i.missing ? '<span class="tag y">Ketish belgilanmagan</span>' : i.shifts.length ? '' : p ? (p.v === 'yes' ? '<span class="tag b">Chiqaman</span>' : `<span class="tag r">Chiqmayman</span>`) : past ? '<span class="tag">Kelmagan</span>' : '<span class="tag">Javob yo‘q</span>';
-    return `<button class="card" data-act="openDay" data-w="${w.id}" data-d="${d}"><div class="row">${ava(w.id)}<div class="grow"><div class="t ellip" style="font-weight:600">${esc(w.name)}</div><div class="mut small">${i.shifts.length ? `<span class="num">${shiftText(i)}</span>` : p && p.reason ? esc(p.reason) : esc(w.position || 'Ishchi')}</div>${st ? `<div style="margin-top:5px">${st}</div>` : ''}</div>${i.shifts.length || i.manual ? `<div class="stv-b ${i.stavka >= 1 ? 'ok' : ''}">${i.stavka} kun<small>${hText(i.hours)}${i.manual ? ', qo‘lda' : ''}</small></div>` : ''}</div></button>`;
+    const i = dayInfo(d, w.id), p = planOf(d, w.id), past = d < t, has = i.shifts.length || i.manual;
+    const st = p ? (p.v === 'yes' ? '<span class="tag b">Chiqaman</span>' : '<span class="tag r">Chiqmayman</span>') : past ? '<span class="tag">Kelmagan</span>' : '<span class="tag">Javob yo‘q</span>';
+    return `<button class="li" data-act="openDay" data-w="${w.id}" data-d="${d}">${dial(w.id, i.hours, !!i.open)}<div class="grow"><div class="t ellip">${esc(w.name)}</div><div class="mut small">${i.shifts.length ? `<span class="num">${shiftText(i)}</span>` : p && p.reason ? esc(p.reason) : esc(w.position || 'Ishchi')}</div>${i.missing ? '<div class="warn small">Ketish belgilanmagan</div>' : ''}</div>${has ? `<div class="stv-b">${i.stavka} kun<small>${hText(i.hours)}${i.manual ? ', qo‘lda' : ''}</small></div>` : st}</button>`;
   }).join('');
   put(el, `
     ${!S.workplace ? `<div class="card alert"><h3 style="margin-bottom:4px">Avval ish joyini belgilang</h3><p class="mut" style="margin-bottom:12px">Usiz ishchilar “Ishga keldim” tugmasini bosa olmaydi.</p><button class="btn hot" data-act="pickWorkplace">${ic('map-pin')}<span>Ish joyini belgilash</span></button></div>` : ''}
-    <div class="card"><div class="row between"><div><div class="hero-num">${inNow}<span class="mut" style="font-size:19px"> / ${ws.length}</span></div><div class="mut">hozir ishda</div></div><div style="text-align:right"><div class="num" style="font-weight:600">${came} kishi keldi</div><div class="mut small">bugun</div></div></div><div class="bar" style="margin-top:12px"><i style="width:${ws.length ? inNow / ws.length * 100 : 0}%"></i></div></div>
+    ${ws.length ? `<div class="now"><div><div class="hero-num">${inNow}<span class="mut"> / ${ws.length}</span></div><div class="mut" style="margin-top:7px">hozir ishda</div></div><div class="mut" style="text-align:right">${came ? `Bugun <b style="color:var(--text-primary)">${came} kishi</b> keldi` : 'Bugun hali hech kim kelmadi'}</div></div><div class="crew">${crew.map(mate).join('')}</div>` : ''}
     ${pend ? `<button class="card alert" data-act="go" data-v="zayavka"><div class="row">${ic('inbox')}<b class="grow">${pend} ta zayavka javob kutmoqda</b>${ic('chevron-right')}</div></button>` : ''}
-    <div class="quick">
-      <button data-act="newOrder"><span class="o">${ic('plus')}</span>Yangi zakaz</button>
-      <button data-act="go" data-v="xarita"><span class="o">${ic('map-pin')}</span>Ish joyi</button>
-      <button data-act="newWorker"><span class="o">${ic('user')}</span>Ishchi qo‘shish</button>
-      <button data-act="newManual"><span class="o">${ic('clock-plus')}</span>Qo‘lda davomat</button>
+    <div class="plate quick">
+      <button data-act="newOrder">${ic('plus')}Yangi zakaz</button>
+      <button data-act="go" data-v="xarita">${ic('map-pin')}Ish joyi</button>
+      <button data-act="newWorker">${ic('user')}Ishchi qo‘shish</button>
+      <button data-act="newManual">${ic('clock-plus')}Qo‘lda davomat</button>
     </div>
-    <div class="card">${monthBar(ym, 'calMonth', `${workdays(ym)} ish kuni, yakshanbasiz`)}<div class="cal" style="margin-top:12px">${calHead}${calPad(ym)}${cells}</div>
-      <div class="legend"><span><i style="background:var(--dot-full)"></i>Hamma keldi</span><span><i style="background:var(--dot-part)"></i>Qisman</span><span>Raqam — kelganlar soni</span></div></div>
+    <div class="card">${monthBar(ym, 'calMonth', `${workdays(ym)} ish kuni, yakshanbasiz`)}<div class="cal" style="margin-top:14px">${calHead}${calPad(ym)}${cells}</div>
+      <div class="legend"><span><i style="background:var(--k3)"></i>Hamma keldi</span><span><i style="background:var(--k1)"></i>Qisman</span><span>Raqam: necha kishi kelgani</span></div></div>
     <div class="sec"><h2>${d === t ? 'Bugun' : dFull(d)}</h2>${d !== t ? '<button class="btn mini" data-act="calToday">Bugunga</button>' : ''}</div>
     ${under.length ? `<button class="btn" data-act="zeroUnder" data-d="${d}">2 soatga yetmaganlarni 0 kun qilish (${under.length})</button>` : ''}
-    ${rows || empty('users', 'Hali ishchi yo‘q', 'Birinchi ishchini qo‘shing, login va paroli tayyor bo‘ladi.', '<button class="btn hot" data-act="newWorker">Ishchi qo‘shish</button>')}`);
+    ${rows ? `<div class="card list" style="--in-l:80px">${rows}</div>` : empty('users', 'Hali ishchi yo‘q', 'Birinchi ishchini qo‘shing, login va paroli tayyor bo‘ladi.', '<button class="btn hot" data-act="newWorker">Ishchi qo‘shish</button>')}`);
 };
 
 function daySheet(wid, date) {
@@ -591,7 +618,7 @@ function daySheet(wid, date) {
     const cur = i.manual ? i.stavka : 'auto';
     return `<p class="mut">${dFull(date)}${p ? ` — ${p.v === 'yes' ? 'chiqaman degan' : 'chiqmayman degan' + (p.reason ? ': ' + esc(p.reason) : '')}` : ''}</p>
     <div class="card"><div class="stats"><div class="stat"><b>${i.stavka} kun</b><span>stavka</span></div><div class="stat"><b>${hText(i.hours)}</b><span>ishlagan</span></div>${canMoney() ? `<div class="stat"><b>${money(i.stavka * rateAt(w, date))}</b><span>so‘m</span></div>` : ''}</div></div>
-    ${i.shifts.length ? `<div class="card">${i.shifts.map((s, n) => `<div class="li"><div class="grow"><div class="t num">${n + 1}-smena: ${hm(s.in)} – ${s.out ? hm(s.out) : i.open === s ? 'hozir ishda' : 'belgilanmagan'}</div><div class="mut small">${esc(s.place || (s.manual ? 'Qo‘lda kiritilgan' : ''))}${s.note ? ' — ' + esc(s.note) : ''}${s.far ? `<span class="warn"> Ketishda ${distText(s.far)} uzoqda bosgan</span>` : ''}</div></div>${!s.out ? `<button class="btn mini" data-act="bossClose" data-w="${wid}" data-d="${date}" data-id="${s.id}">Yopish</button>` : ''}<button class="ibtn" data-act="delShift" data-w="${wid}" data-d="${date}" data-id="${s.id}" aria-label="Smenani o‘chirish">${ic('trash-2')}</button></div>`).join('')}</div>` : '<p class="mut">Bu kuni kelish belgilanmagan.</p>'}
+    ${i.shifts.length ? `<div class="card">${i.shifts.map((s, n) => `<div class="li"><div class="grow"><div class="t">${hm(s.in)} – ${s.out ? hm(s.out) : i.open === s ? 'hozir' : 'belgilanmagan'}</div><div class="mut small">${n + 1}-smena, ${esc(s.place || (s.manual ? 'qo‘lda kiritilgan' : 'joyi yo‘q'))}${s.note ? ' — ' + esc(s.note) : ''}${s.far ? `<span class="warn"> Ketishda ${distText(s.far)} uzoqda bosgan</span>` : ''}</div></div>${!s.out ? `<button class="btn mini" data-act="bossClose" data-w="${wid}" data-d="${date}" data-id="${s.id}">Yopish</button>` : ''}<button class="ibtn" data-act="delShift" data-w="${wid}" data-d="${date}" data-id="${s.id}" aria-label="Smenani o‘chirish">${ic('trash-2')}</button></div>`).join('')}</div>` : '<p class="mut">Bu kuni kelish belgilanmagan.</p>'}
     <div class="field"><span>Stavkani o‘zingiz belgilang</span><div class="chips">${['auto', 0, .25, .5, 1, 1.25, 1.5].map(v => `<button class="chip ${v === cur ? 'on' : ''}" data-act="setStavka" data-w="${wid}" data-d="${date}" data-v="${v}">${v === 'auto' ? `Avto (${i.auto})` : v + ' kun'}</button>`).join('')}</div></div>
     ${i.shifts.length && i.hours < 2 && i.stavka > 0 ? `<button class="btn danger" data-act="setStavka" data-w="${wid}" data-d="${date}" data-v="0">2 soatga yetmadi: 0 kun qilish</button>` : ''}
     <button class="btn" data-act="newManual" data-w="${wid}" data-d="${date}">${ic('clock-plus')}<span>Vaqtni qo‘lda kiritish</span></button>`;
@@ -606,19 +633,21 @@ VIEWS.qolda = el => {
   ${rows.length ? `<div class="card">${rows.slice(0, 80).map(r => `<div class="li">${ava(r.w)}<div class="grow"><div class="t ellip">${esc(nameOf(r.w))}</div><div class="mut small num">${dName(r.d)}, ${hm(r.s.in)}–${r.s.out ? hm(r.s.out) : '?'}</div><div class="mut small">${esc(nameOf(r.s.by))} kiritgan${r.s.note ? ': ' + esc(r.s.note) : ''}</div></div><button class="ibtn" data-act="delShift" data-w="${r.w}" data-d="${r.d}" data-id="${r.s.id}" aria-label="O‘chirish">${ic('trash-2')}</button></div>`).join('')}</div>` : empty('clock-plus', 'Hali yozuv yo‘q', 'Telefoni o‘chib qolgan ishchining vaqtini shu yerda kiritasiz.')}`);
 };
 
+/* to'lov chizig'i: har bir avans alohida bo'lak */
+const payBar = (o, css = '') => `<div class="bar${o.total && paid(o) >= o.total ? ' full' : ''}" style="${css}">${pays(o).map(x => `<i style="width:calc(${o.total ? Math.min(100, x.amount / o.total * 100).toFixed(2) : 0}% - 3px)"></i>`).join('')}</div>`;
 const orderCard = o => {
   const p = paid(o), late = isLive(o) && o.deadline && o.deadline < today(), [st, c] = STAT[o.status] || STAT.new, left = o.total - p;
   return `<button class="card" data-act="openOrder" data-id="${o.id}"><div class="row between" style="align-items:flex-start"><div class="grow"><h3 class="break">${esc(o.title)}</h3><p class="mut small">${isBoss() ? esc(o.client || '') : esc(o.address || '')}</p></div><span class="tag ${c}">${st}</span></div>
-  ${canMoney() ? `<div class="bar" style="margin:12px 0 8px"><i style="width:${o.total ? Math.min(100, p / o.total * 100) : 0}%"></i></div><div class="row between small"><span class="mut">Olindi ${som(p)}</span><b class="${left > 0 ? '' : 'ok'}">${left > 0 ? 'Qoldi ' + som(left) : 'To‘liq to‘langan'}</b></div>` : ''}
+  ${canMoney() ? `${payBar(o, 'margin:14px 0 9px')}<div class="row between small"><span class="mut">Olindi ${money(p)}</span><b class="${left > 0 ? '' : 'ok'}">${left > 0 ? 'Qoldi ' + som(left) : 'To‘liq to‘langan'}</b></div>` : ''}
   <div class="row wrap small mut" style="margin-top:8px;gap:4px 12px">${o.deadline ? `<span class="${late ? 'bad' : ''}">${late ? 'Muddati o‘tdi: ' : 'Muddat: '}${dName(o.deadline)}</span>` : ''}${isBoss() ? `<span>${Object.keys(o.workers || {}).filter(worker).map(w => esc(nameOf(w).split(' ')[0])).join(', ') || 'Ishchi biriktirilmagan'}</span>` : ''}</div></button>`;
 };
 VIEWS.zakaz = el => {
   const all = orders(), live = all.filter(isLive), done = all.filter(o => !isLive(o)), cur = V.orderTab === 'live' ? live : done, debt = all.filter(o => o.status !== 'cancel').reduce((s, o) => s + Math.max(0, o.total - paid(o)), 0);
-  put(el, `<button class="btn hot big" data-act="newOrder">${ic('plus')}<span>Yangi zakaz</span></button>
-  ${canMoney() && debt ? `<div class="card row between"><span class="mut">Mijozlardan olinadigan pul</span><b style="font-size:18px">${som(debt)}</b></div>` : ''}
+  put(el, `${canMoney() && debt ? `<div class="hero"><p class="mut">Mijozlardan olinadigan pul</p>${big(debt)}</div>` : ''}
+  <button class="btn hot big" data-act="newOrder">${ic('plus')}<span>Yangi zakaz</span></button>
   <div class="seg"><button class="${V.orderTab === 'live' ? 'on' : ''}" data-act="orderTab" data-v="live">Faol (${live.length})</button><button class="${V.orderTab !== 'live' ? 'on' : ''}" data-act="orderTab" data-v="done">Yopilgan (${done.length})</button></div>
   ${cur.map(orderCard).join('') || (V.orderTab === 'live' ? empty('clipboard-list', 'Faol zakaz yo‘q', 'Yangi zakaz qo‘shsangiz, biriktirilgan ishchilarga xabar boradi.') : empty('clipboard-list', 'Yopilgan zakaz yo‘q', 'Topshirilgan zakazlar shu yerda saqlanadi.'))}
-  <button class="card" data-act="go" data-v="ombor"><div class="row">${ic('package')}<b class="grow">Ombor: materiallar qoldig‘i</b>${ic('chevron-right')}</div></button>`);
+  <div class="card list"><button class="li" data-act="go" data-v="ombor"><span class="tile">${ic('package')}</span><span class="grow t">Ombor: materiallar qoldig‘i</span>${ic('chevron-right')}</button></div>`);
 };
 const reportCard = (r, withOrder) => `<div class="card">${mediaHtml(r)}<div class="row" style="margin-top:8px">${ava(r.from)}<div class="grow"><b>${esc(nameOf(r.from))}</b><div class="mut small">${dName(dkey(r.ts))}, ${hm(r.ts)}${withOrder && r.orderId && (S.orders || {})[r.orderId] ? ' — ' + esc(S.orders[r.orderId].title) : ''}</div></div>${isBoss() || r.from === U.key ? `<button class="ibtn plain" data-act="delReport" data-id="${r.id}" aria-label="Atchotni o‘chirish">${ic('trash-2')}</button>` : ''}</div>${r.text ? `<p class="break" style="margin-top:8px">${esc(r.text)}</p>` : ''}</div>`;
 
@@ -633,8 +662,8 @@ function orderSheet(id) {
     if (!isBoss()) return `${info}
       <button class="btn hot big" data-act="report" data-id="${id}">${ic('camera')}<span>Rasm yoki video atchot</span></button>
       ${o.status === 'new' ? `<button class="btn big" data-act="orderStatus" data-id="${id}" data-v="progress">Ishni boshladim</button>` : o.status === 'progress' ? `<button class="btn okb big" data-act="orderStatus" data-id="${id}" data-v="ready">${ic('check')}<span>Ish tayyor bo‘ldi</span></button>` : ''}${repHtml}`;
-    return `<div class="seg">${Object.entries(STAT).map(([k, v]) => `<button class="${o.status === k ? 'on' : ''}" data-act="orderStatus" data-id="${id}" data-v="${k}">${v[0]}</button>`).join('')}</div>
-      ${canMoney() ? `<div class="card"><div class="stats"><div class="stat"><b>${money(o.total)}</b><span>kelishilgan</span></div><div class="stat"><b class="ok">${money(p)}</b><span>olindi</span></div><div class="stat"><b>${money(o.total - p)}</b><span>qoldi</span></div></div><div class="bar" style="margin:12px 0 6px"><i style="width:${o.total ? Math.min(100, p / o.total * 100) : 0}%"></i></div>${ps.map((x, n) => `<div class="li"><div class="grow"><div class="t">${n + 1}-avans: ${som(x.amount)}</div><div class="mut small">${dName(x.date)}${x.note ? ', ' + esc(x.note) : ''}</div></div><button class="ibtn plain" data-act="delPay" data-id="${id}" data-p="${x.id}" aria-label="To‘lovni o‘chirish">${ic('trash-2')}</button></div>`).join('')}<div class="row" style="margin-top:10px"><button class="btn hot grow" data-act="newPay" data-id="${id}">${ic('plus')}<span>Avans olish</span></button><button class="btn grow" data-act="receipt" data-id="${id}">${ic('receipt')}<span>Chek</span></button></div></div>` : ''}
+    return `<div class="seg five">${Object.entries(STAT).map(([k, v]) => `<button class="${o.status === k ? 'on' : ''}" data-act="orderStatus" data-id="${id}" data-v="${k}">${v[0]}</button>`).join('')}</div>
+      ${canMoney() ? `<div class="card"><div class="stats"><div class="stat"><b>${money(o.total)}</b><span>kelishilgan</span></div><div class="stat"><b class="ok">${money(p)}</b><span>olindi</span></div><div class="stat"><b>${money(o.total - p)}</b><span>qoldi</span></div></div>${payBar(o, 'margin:14px 0 6px')}${ps.map((x, n) => `<div class="li"><div class="grow"><div class="t">${n + 1}-avans: ${som(x.amount)}</div><div class="mut small">${dName(x.date)}${x.note ? ', ' + esc(x.note) : ''}</div></div><button class="ibtn plain" data-act="delPay" data-id="${id}" data-p="${x.id}" aria-label="To‘lovni o‘chirish">${ic('trash-2')}</button></div>`).join('')}<div class="row" style="margin-top:10px"><button class="btn hot grow" data-act="newPay" data-id="${id}">${ic('plus')}<span>Avans olish</span></button><button class="btn grow" data-act="receipt" data-id="${id}">${ic('receipt')}<span>Chek</span></button></div></div>` : ''}
       ${info}<div class="row"><button class="btn grow" data-act="editOrder" data-id="${id}">${ic('pencil')}<span>Tahrirlash</span></button><button class="btn danger" data-act="delOrder" data-id="${id}">${ic('trash-2')}<span>O‘chirish</span></button></div>${repHtml}`;
   });
 }
@@ -655,25 +684,31 @@ function chart7() {
 }
 const tipText = (d, i, o) => `<b>${d}</b>: kirim ${som(i)}, chiqim ${som(o)}`;
 
+/* bo'lim tepasidagi katta summa */
+const big = (n, cls = '') => `<div class="hero-num ${cls} ${money(n).length > 11 ? 'long' : ''}">${money(n)} <span class="u">so‘m</span></div>`;
 const cashRow = c => `<div class="li"><div class="grow"><div class="row" style="gap:8px"><span class="tag ${CASH[c.type][1]}">${CASH[c.type][0]}</span><span class="mut small">${dName(c.date)}</span></div><div class="break" style="margin-top:4px">${esc([c.workerId ? nameOf(c.workerId) : '', c.note].filter(Boolean).join(' — ') || 'Izohsiz')}</div></div><b class="money ${c.type === 'kirim' ? 'ok' : ''}">${cashSign(c.type) > 0 ? '+' : cashSign(c.type) < 0 ? '−' : ''}${money(c.amount)}</b><button class="ibtn plain" data-act="delCash" data-id="${c.id}" aria-label="Amaliyotni o‘chirish">${ic('trash-2')}</button></div>`;
 VIEWS.kassa = el => {
   if (!canMoney()) return put(el, empty('lock-keyhole', 'Kassa yopiq', 'Bu bo‘limni boshliq ochib beradi.'));
   const C = list(S.cash).sort((a, b) => b.date.localeCompare(a.date) || b.ts - a.ts), ym = V.kYm, m = C.filter(c => c.date.startsWith(ym)), bal = C.reduce((s, c) => s + cashSign(c.type) * c.amount, 0);
   const sum = f => m.filter(f).reduce((s, c) => s + c.amount, 0);
   const ws = list(S.workers).map(w => ({ w, st: monthStats(w.id, ym) })).filter(x => !x.w.deleted || x.st.days.length || x.st.ops.length).sort((a, b) => a.w.name.localeCompare(b.w.name));
-  put(el, `<div class="card"><p class="mut">Kassada bor pul</p><div class="hero-num ${bal < 0 ? 'bad' : ''}">${money(bal)} <span style="font-size:17px">so‘m</span></div><button class="btn hot" style="margin-top:12px;width:100%" data-act="newCash">${ic('plus')}<span>Kirim, chiqim, avans, jarima, bonus</span></button></div>
+  put(el, `<div class="hero"><p class="mut">Kassada bor pul</p>${big(bal, bal < 0 ? 'bad' : '')}</div><button class="btn hot big" data-act="newCash">${ic('plus')}<span>Kirim, chiqim yoki avans</span></button>
   <div class="card"><h3>Oxirgi 7 kun</h3>${chart7()}</div>
-  <div class="card">${monthBar(ym, 'cashMonth')}<div class="stats" style="margin-top:14px"><div class="stat"><b>${money(sum(c => c.type === 'kirim'))}</b><span>kirim</span></div><div class="stat"><b>${money(sum(c => cashSign(c.type) < 0))}</b><span>chiqim</span></div></div><button class="btn" style="margin-top:14px;width:100%" data-act="excel">${ic('download')}<span>Oylik Excel hisobot</span></button></div>
+  <div class="card">${monthBar(ym, 'cashMonth')}<div class="stats half" style="margin-top:14px"><div class="stat"><b>${money(sum(c => c.type === 'kirim'))}</b><span>kirim</span></div><div class="stat"><b>${money(sum(c => cashSign(c.type) < 0))}</b><span>chiqim</span></div></div><button class="btn" style="margin-top:14px;width:100%" data-act="excel">${ic('download')}<span>Oylik Excel hisobot</span></button></div>
   <div class="sec"><h2>Ishchilar balansi</h2><span class="mut small">${mName(ym)}</span></div>
-  ${ws.map(({ w, st }) => `<button class="card" data-act="payslip" data-w="${w.id}" data-m="${ym}"><div class="row">${ava(w.id)}<div class="grow"><div class="t ellip" style="font-weight:600">${esc(w.name)}</div><div class="mut small">${+st.stavka.toFixed(2)} kun, hisoblandi ${money(st.earned)}</div></div><div style="text-align:right"><b class="money ${st.net < 0 ? 'bad' : ''}">${money(st.net)}</b><div class="mut small">${st.net < 0 ? 'ortiqcha olgan' : 'qoldiq'}</div></div></div></button>`).join('') || '<p class="mut">Ishchi yo‘q</p>'}
+  ${ws.length ? `<div class="card list">${ws.map(({ w, st }) => `<button class="li" data-act="payslip" data-w="${w.id}" data-m="${ym}">${ava(w.id)}<div class="grow"><div class="t ellip">${esc(w.name)}</div><div class="mut small">${+st.stavka.toFixed(2)} kun, hisoblandi ${money(st.earned)}</div></div><div class="stv-b ${st.net < 0 ? 'bad' : ''}">${money(st.net)}<small>${st.net < 0 ? 'ortiqcha olgan' : 'qoldiq'}</small></div></button>`).join('')}</div>` : '<p class="mut">Ishchi yo‘q</p>'}
   <div class="sec"><h2>Amaliyotlar</h2><span class="mut small">${m.length} ta</span></div>
   ${m.length ? `<div class="card">${m.slice(0, 150).map(cashRow).join('')}</div>` : empty('wallet', 'Bu oyda amaliyot yo‘q', 'Zakazdan olingan avanslar bu yerga o‘zi tushadi.')}`);
 };
 
 VIEWS.menyu = el => {
   const pend = list(S.requests).filter(r => r.status === 'pending').length, low = list(S.materials).filter(m => m.min > 0 && m.qty <= m.min).length;
-  const M = [['xarita', 'map', 'Manzil va GPS', S.workplace ? 'Ish joyi belgilangan' : 'Ish joyi belgilanmagan'], ['zayavka', 'inbox', 'Zayavkalar', pend ? '' : 'Yangisi yo‘q', pend], ['atchot', 'camera', 'Atchotlar', `${list(S.reports).length} ta rasm va video`], ['instrument', 'wrench', 'Instrumentlar', `${list(S.tools).length} xil`], ['ombor', 'package', 'Ombor', low ? `${low} xil material kam` : `${list(S.materials).length} xil material`], ['qolda', 'clock-plus', 'Qo‘lda davomat', 'Vaqt kiritish, tarix'], ['ishchilar', 'users', 'Ishchilar', `${workersOn().length} kishi`], ['sozlama', 'settings', 'Sozlamalar', 'Parollar, ilova']];
-  put(el, `<div class="menu">${M.map(([v, i, t, s, b]) => `<button class="card" data-act="go" data-v="${v}">${ic(i)}<span><b>${t}</b><br><span class="mut small">${s || 'Javob kutmoqda'}</span></span>${b ? `<b class="badge">${b}</b>` : ''}</button>`).join('')}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button>`);
+  const row = ([v, i, t, sub, b]) => `<button class="li" data-act="go" data-v="${v}"><span class="tile">${ic(i)}</span><span class="grow"><span class="t">${t}</span><br><span class="mut small">${sub}</span></span>${b ? `<b class="badge">${b}</b>` : ''}${ic('chevron-right')}</button>`;
+  const M = [
+    ['Kuzatuv', [['xarita', 'map', 'Manzil va GPS', S.workplace ? 'Ish joyi belgilangan' : 'Ish joyi belgilanmagan'], ['zayavka', 'inbox', 'Zayavkalar', pend ? 'Javob kutmoqda' : 'Yangisi yo‘q', pend], ['atchot', 'camera', 'Atchotlar', `${list(S.reports).length} ta rasm va video`], ['qolda', 'clock-plus', 'Qo‘lda davomat', 'Vaqt kiritish, tarix']]],
+    ['Sex', [['instrument', 'wrench', 'Instrumentlar', `${list(S.tools).length} xil`], ['ombor', 'package', 'Ombor', low ? `<span class="warn">${low} xil material kam qoldi</span>` : `${list(S.materials).length} xil material`]]],
+    ['Boshqaruv', [['ishchilar', 'users', 'Ishchilar', `${workersOn().length} kishi`], ['sozlama', 'settings', 'Sozlamalar', 'Parollar, ish tartibi, zaxira nusxa']]]];
+  put(el, `${M.map(([h, R], n) => `<div class="sec" ${n ? '' : 'style="margin-top:0"'}><h2>${h}</h2></div><div class="card list">${R.map(row).join('')}</div>`).join('')}<button class="btn danger" style="margin-top:12px" data-act="logout">${ic('log-out')}<span>Chiqish</span></button>`);
 };
 
 /* ---------- xarita ---------- */
@@ -682,13 +717,13 @@ const leaflet = () => leafP = leafP || new Promise((ok, no) => {
   const l = document.createElement('link'); l.rel = 'stylesheet'; l.crossOrigin = ''; l.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; document.head.prepend(l);
   const s = document.createElement('script'); s.crossOrigin = ''; s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'; s.onload = () => ok(window.L); s.onerror = () => { leafP = null; s.remove(); no(); }; document.head.append(s);
 });
-const tiles = m => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m);
+const tiles = m => { m.attributionControl.setPrefix(false); return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m); };
 const tone = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();   // xarita uchun style.css dagi rang
 const pin = (html, c) => L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 40], html: `<div class="pin" style="--c:${c}"><span>${html}</span></div>` });
 VIEWS.xarita = async () => {
   const wp = S.workplace, os = orders().filter(o => isLive(o) && o.gps), ls = Object.entries(S.locations || {}).filter(e => activeWorker(e[0]) && e[1].lat);
-  put($('#xaritaTop'), wp ? `<div class="card row">${ic('map-pin')}<div class="grow"><b>${esc(wp.name || 'Asosiy ish joyi')}</b><div class="mut small">Radius ${wp.radius} m</div></div><button class="btn mini" data-act="pickWorkplace">O‘zgartirish</button></div>` : `<div class="card alert"><h3 style="margin-bottom:4px">Ish joyi belgilanmagan</h3><p class="mut" style="margin-bottom:12px">Ishchilar faqat siz belgilagan radius ichida ishga kelganini bosa oladi.</p><button class="btn hot" data-act="pickWorkplace">${ic('map-pin')}<span>Ish joyini belgilash</span></button></div>`);
-  put($('#xaritaList'), `<div class="card">${os.map(o => `<button class="li" style="width:100%;text-align:left" data-act="flyTo" data-lat="${o.gps.lat}" data-lng="${o.gps.lng}"><span style="color:var(--accent-ink)">${ic('hammer')}</span><div class="grow"><div class="t ellip">${esc(o.title)}</div><div class="mut small">Zakaz, radius ${o.gps.radius} m</div></div></button>`).join('')}${ls.map(([w, g]) => `<button class="li" style="width:100%;text-align:left" data-act="flyTo" data-lat="${g.lat}" data-lng="${g.lng}">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div><div class="mut small">${dName(dkey(g.ts))}, ${hm(g.ts)} dagi joyi</div></div></button>`).join('') || (os.length ? '' : '<p class="mut">Zakaz va ishchilarning joylashuvi shu yerda chiqadi.</p>')}</div>`);
+  put($('#xaritaTop'), wp ? `<div class="card row"><span class="tile">${ic('map-pin')}</span><div class="grow"><b>${esc(wp.name || 'Asosiy ish joyi')}</b><div class="mut small">Radius ${wp.radius} m</div></div><button class="btn mini" data-act="pickWorkplace">O‘zgartirish</button></div>` : `<div class="card alert"><h3 style="margin-bottom:4px">Ish joyi belgilanmagan</h3><p class="mut" style="margin-bottom:12px">Ishchilar faqat siz belgilagan radius ichida ishga kelganini bosa oladi.</p><button class="btn hot" data-act="pickWorkplace">${ic('map-pin')}<span>Ish joyini belgilash</span></button></div>`);
+  put($('#xaritaList'), os.length || ls.length ? `<div class="card list">${os.map(o => `<button class="li" data-act="flyTo" data-lat="${o.gps.lat}" data-lng="${o.gps.lng}"><span class="tile">${ic('hammer')}</span><div class="grow"><div class="t ellip">${esc(o.title)}</div><div class="mut small">Zakaz, radius ${o.gps.radius} m</div></div></button>`).join('')}${ls.map(([w, g]) => `<button class="li" data-act="flyTo" data-lat="${g.lat}" data-lng="${g.lng}">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div><div class="mut small">${dName(dkey(g.ts))}, ${hm(g.ts)} dagi joyi</div></div></button>`).join('')}</div>` : '<p class="mut">Zakaz va ishchilarning joylashuvi shu yerda chiqadi.</p>');
   try { await leaflet(); } catch { if (!live) $('#liveMap').innerHTML = '<p class="empty">Xarita yuklanmadi. Internetni tekshiring.</p>'; return; }
   if (view !== 'xarita') return;
   const first = !live;
@@ -696,8 +731,8 @@ VIEWS.xarita = async () => {
   live.invalidateSize(); liveL.clearLayers();
   const b = [], add = (g, m) => { m.addTo(liveL); b.push([g.lat, g.lng]); };
   const useI = n => `<svg class="ic"><use href="#i-${n}"/></svg>`;
-  if (wp) { L.circle([wp.lat, wp.lng], { radius: wp.radius, color: tone('--brand'), weight: 2, fillOpacity: .12 }).addTo(liveL); add(wp, L.marker([wp.lat, wp.lng], { icon: pin(useI('flame'), 'var(--brand)') }).bindPopup(esc(wp.name || 'Asosiy ish joyi'))); }
-  os.forEach(o => { L.circle([o.gps.lat, o.gps.lng], { radius: o.gps.radius, color: tone('--accent'), weight: 1.5, fillOpacity: .08 }).addTo(liveL); add(o.gps, L.marker([o.gps.lat, o.gps.lng], { icon: pin(useI('hammer'), 'var(--accent)') }).bindPopup(esc(o.title))); });
+  if (wp) { L.circle([wp.lat, wp.lng], { radius: wp.radius, color: tone('--accent'), weight: 2, fillOpacity: .14 }).addTo(liveL); add(wp, L.marker([wp.lat, wp.lng], { icon: pin(useI('flame'), 'var(--accent)') }).bindPopup(esc(wp.name || 'Asosiy ish joyi'))); }
+  os.forEach(o => { L.circle([o.gps.lat, o.gps.lng], { radius: o.gps.radius, color: tone('--ember'), weight: 1.5, fillOpacity: .1 }).addTo(liveL); add(o.gps, L.marker([o.gps.lat, o.gps.lng], { icon: pin(useI('hammer'), 'var(--ember)') }).bindPopup(esc(o.title))); });
   ls.forEach(([w, g]) => add(g, L.marker([g.lat, g.lng], { icon: pin(esc(nameOf(w).slice(0, 2).toUpperCase()), 'var(--ok)') }).bindPopup(`${esc(nameOf(w))}<br>${dName(dkey(g.ts))}, ${hm(g.ts)}`)));
   if (first && b.length > 1) live.fitBounds(b, { padding: [40, 40], maxZoom: 16 });
 };
@@ -717,7 +752,7 @@ function setPick(lat, lng, fly) {
   PK.g = { lat: +lat.toFixed(6), lng: +lng.toFixed(6) };
   if (!pickM) return;
   const r = +$('#pickerRadius').value;
-  if (!pickPin) { pickPin = L.marker([lat, lng], { draggable: true, icon: pin('<svg class="ic"><use href="#i-map-pin"/></svg>', 'var(--brand)') }).addTo(pickM); pickPin.on('drag', e => pickC.setLatLng(e.latlng)); pickPin.on('dragend', e => { const p = e.target.getLatLng(); setPick(p.lat, p.lng); }); pickC = L.circle([lat, lng], { radius: r, color: tone('--brand'), weight: 2, fillOpacity: .12 }).addTo(pickM); }
+  if (!pickPin) { pickPin = L.marker([lat, lng], { draggable: true, icon: pin('<svg class="ic"><use href="#i-map-pin"/></svg>', 'var(--accent)') }).addTo(pickM); pickPin.on('drag', e => pickC.setLatLng(e.latlng)); pickPin.on('dragend', e => { const p = e.target.getLatLng(); setPick(p.lat, p.lng); }); pickC = L.circle([lat, lng], { radius: r, color: tone('--accent'), weight: 2, fillOpacity: .14 }).addTo(pickM); }
   pickPin.setLatLng([lat, lng]); pickC.setLatLng([lat, lng]); if (fly) pickM.fitBounds(pickC.getBounds(), { padding: [14, 14], maxZoom: 18 });
 }
 $('#pickerRadius').addEventListener('input', e => { $('#radiusText').textContent = e.target.value + ' m'; if (pickC) { pickC.setRadius(+e.target.value); pickM.fitBounds(pickC.getBounds(), { padding: [14, 14], maxZoom: 18 }); } });
@@ -729,18 +764,18 @@ $('#mapSearch').addEventListener('submit', async e => {
 VIEWS.zayavka = el => {
   const R = list(S.requests).sort((a, b) => b.ts - a.ts), pend = R.filter(r => r.status === 'pending'), cur = V.reqTab === 'pending' ? pend : R.filter(r => r.status !== 'pending');
   const N = myNotes().slice(0, 40);
-  put(el, `<div class="seg"><button class="${V.reqTab === 'pending' ? 'on' : ''}" data-act="reqTab" data-v="pending">Yangi (${pend.length})</button><button class="${V.reqTab === 'done' ? 'on' : ''}" data-act="reqTab" data-v="done">Javob berilgan</button><button class="${V.reqTab === 'notes' ? 'on' : ''}" data-act="reqTab" data-v="notes">Keldi-ketdi</button></div>
-  ${V.reqTab === 'notes' ? (N.length ? `<div class="card">${N.map(noteRow).join('')}</div>` : empty('bell', 'Bildirishnoma yo‘q', 'Ishchilar kelib-ketganda shu yerda yoziladi.')) :
-    cur.map(r => `<div class="card"><div class="row">${ava(r.workerId)}<div class="grow"><b>${esc(nameOf(r.workerId))}</b><div class="mut small">${dName(dkey(r.ts))}, ${hm(r.ts)}</div></div><span class="tag ${r.status === 'ok' ? 'g' : r.status === 'no' ? 'r' : 'o'}">${r.status === 'ok' ? 'Tasdiqlandi' : r.status === 'no' ? 'Rad etildi' : REQ[r.type]}</span></div>${r.type === 'avans' ? `<div class="hero-num" style="font-size:24px;margin-top:10px">${som(r.amount)}</div>` : ''}${r.type === 'ruxsat' && r.date ? `<p style="margin-top:10px"><b>${dFull(r.date)}</b></p>` : ''}${r.text ? `<p class="break" style="margin-top:8px">${esc(r.text)}</p>` : ''}${r.status === 'pending' ? `<div class="row" style="margin-top:12px"><button class="btn danger grow" data-act="decide" data-id="${r.id}" data-v="no">Rad etish</button><button class="btn okb grow" data-act="decide" data-id="${r.id}" data-v="ok">${ic('check')}<span>Tasdiqlash</span></button></div>` : ''}</div>`).join('') || empty('inbox', V.reqTab === 'pending' ? 'Yangi zayavka yo‘q' : 'Hali javob berilmagan', 'Ishchi avans yoki ruxsat so‘rasa, shu yerda chiqadi.')}`);
+  put(el, `<div class="seg fit"><button class="${V.reqTab === 'pending' ? 'on' : ''}" data-act="reqTab" data-v="pending">Yangi (${pend.length})</button><button class="${V.reqTab === 'done' ? 'on' : ''}" data-act="reqTab" data-v="done">Javob berilgan</button><button class="${V.reqTab === 'notes' ? 'on' : ''}" data-act="reqTab" data-v="notes">Keldi-ketdi</button></div>
+  ${V.reqTab === 'notes' ? (N.length ? `<div class="card list">${N.map(noteRow).join('')}</div>` : empty('bell', 'Bildirishnoma yo‘q', 'Ishchilar kelib-ketganda shu yerda yoziladi.')) :
+    cur.map(r => `<div class="card"><div class="row">${ava(r.workerId)}<div class="grow"><b>${esc(nameOf(r.workerId))}</b><div class="mut small">${dName(dkey(r.ts))}, ${hm(r.ts)}</div></div><span class="tag ${r.status === 'ok' ? 'g' : r.status === 'no' ? 'r' : 'o'}">${r.status === 'ok' ? 'Tasdiqlandi' : r.status === 'no' ? 'Rad etildi' : REQ[r.type]}</span></div>${r.type === 'avans' ? `<div style="margin-top:14px">${big(r.amount, 'long')}</div>` : ''}${r.type === 'ruxsat' && r.date ? `<p style="margin-top:10px"><b>${dFull(r.date)}</b></p>` : ''}${r.text ? `<p class="break" style="margin-top:8px">${esc(r.text)}</p>` : ''}${r.status === 'pending' ? `<div class="row" style="margin-top:12px"><button class="btn danger grow" data-act="decide" data-id="${r.id}" data-v="no">Rad etish</button><button class="btn okb grow" data-act="decide" data-id="${r.id}" data-v="ok">${ic('check')}<span>Tasdiqlash</span></button></div>` : ''}</div>`).join('') || empty('inbox', V.reqTab === 'pending' ? 'Yangi zayavka yo‘q' : 'Hali javob berilmagan', 'Ishchi avans yoki ruxsat so‘rasa, shu yerda chiqadi.')}`);
 };
-const noteRow = n => `<button class="li" style="width:100%;text-align:left" data-act="noteGo" data-v="${esc(n.view)}">${ava(n.from)}<div class="grow"><div class="break">${esc(n.text)}</div><div class="mut small">${dkey(n.ts) === today() ? 'Bugun' : dName(dkey(n.ts))}, ${hm(n.ts)}</div></div></button>`;
+const noteRow = n => `<button class="li" data-act="noteGo" data-v="${esc(n.view)}">${ava(n.from)}<div class="grow"><div class="break">${esc(n.text)}</div><div class="mut small">${dkey(n.ts) === today() ? 'Bugun' : dName(dkey(n.ts))}, ${hm(n.ts)}</div></div></button>`;
 VIEWS.atchot = el => { const R = list(S.reports).sort((a, b) => b.ts - a.ts).slice(0, 60); put(el, R.map(r => reportCard(r, true)).join('') || empty('camera', 'Hali atchot yo‘q', 'Ishchilar yuborgan rasm va videolar shu yerda yig‘iladi.')); };
 
 const free = t => t.qty - vals(t.holders).reduce((s, h) => s + h.qty, 0);
 VIEWS.instrument = el => {
   const T = list(S.tools).sort((a, b) => a.name.localeCompare(b.name));
   put(el, `<button class="btn hot big" data-act="newTool">${ic('plus')}<span>Instrument qo‘shish</span></button>
-  ${T.map(t => { const f = free(t), H = Object.entries(t.holders || {}).filter(e => e[1] && e[1].qty > 0); return `<div class="card"><div class="row"><div class="grow"><h3 class="break">${esc(t.name)}</h3><p class="mut small">${t.code ? esc(t.code) + ', ' : ''}jami ${t.qty} ta</p></div><div class="stv-b ${f ? 'ok' : 'bad'}">${f} ta<small>omborda</small></div></div>${H.map(([w, h]) => `<div class="li">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div><div class="mut small">${h.qty} ta, ${dName(dkey(h.ts))} dan beri</div></div><button class="btn mini" data-act="toolBack" data-id="${t.id}" data-w="${w}">Qaytardi</button></div>`).join('')}<div class="row" style="margin-top:12px"><button class="btn grow" data-act="giveTool" data-id="${t.id}" ${f ? '' : 'disabled'}>${ic('hand-coins')}<span>Ishchiga berish</span></button><button class="ibtn" data-act="editTool" data-id="${t.id}" aria-label="Tahrirlash">${ic('pencil')}</button><button class="ibtn" data-act="delTool" data-id="${t.id}" aria-label="O‘chirish">${ic('trash-2')}</button></div></div>`; }).join('') || empty('wrench', 'Instrument kiritilmagan', 'Qo‘shing va kimga nechta berganingizni belgilab boring.')}`);
+  ${T.map(t => { const f = free(t), H = Object.entries(t.holders || {}).filter(e => e[1] && e[1].qty > 0); return `<div class="card"><div class="row"><div class="grow"><h3 class="break">${esc(t.name)}</h3><p class="mut small">${t.code ? esc(t.code) + ', ' : ''}jami ${t.qty} ta</p></div><div class="stv-b ${f ? '' : 'bad'}">${f} ta<small>omborda</small></div></div>${H.map(([w, h]) => `<div class="li">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div><div class="mut small">${h.qty} ta, ${dName(dkey(h.ts))} dan beri</div></div><button class="btn mini" data-act="toolBack" data-id="${t.id}" data-w="${w}">Qaytardi</button></div>`).join('')}<div class="row" style="margin-top:12px"><button class="btn grow" data-act="giveTool" data-id="${t.id}" ${f ? '' : 'disabled'}>${ic('hand-coins')}<span>Ishchiga berish</span></button><button class="ibtn" data-act="editTool" data-id="${t.id}" aria-label="Tahrirlash">${ic('pencil')}</button><button class="ibtn" data-act="delTool" data-id="${t.id}" aria-label="O‘chirish">${ic('trash-2')}</button></div></div>`; }).join('') || empty('wrench', 'Instrument kiritilmagan', 'Qo‘shing va kimga nechta berganingizni belgilab boring.')}`);
 };
 VIEWS.ombor = el => {
   const M = list(S.materials).sort((a, b) => a.name.localeCompare(b.name));
@@ -822,27 +857,54 @@ function track() {                          // ish vaqtida oxirgi joylashuvni ya
 function drawGps() {
   const line = $('#gpsLine'), btn = $('#inBtn'); if (!line) return;
   const has = places(U.key).length, n = G && has && Date.now() - G.ts < 60000 ? nearest(G, U.key) : null;
-  line.innerHTML = !has ? '<span class="warn">Boshliq hali ish joyini belgilamagan</span>' : gErr ? `<span class="bad">${gErr}</span>` : !n ? 'Bosganingizda telefon joylashuvi tekshiriladi' : inside(n) ? `<span class="ok">Siz ish joyidasiz: ${esc(n.name)}</span>` : `<span class="warn">Ish joyigacha ${distText(n.d - n.radius)}: ${esc(n.name)}</span>`;
+  const pinI = ic('map-pin'); line.innerHTML = !has ? '<span class="warn">Boshliq hali ish joyini belgilamagan</span>' : gErr ? `<span class="bad">${gErr}</span>` : !n ? pinI + '<span>Bosganingizda telefon joylashuvi tekshiriladi</span>' : inside(n) ? `<span class="ok">${pinI}</span><span class="ok">Siz ish joyidasiz: ${esc(n.name)}</span>` : `<span class="warn">${pinI}</span><span class="warn">Ish joyigacha ${distText(n.d - n.radius)}: ${esc(n.name)}</span>`;
   if (btn) { btn.disabled = !has || (n && !inside(n)); const t = $('.lbl', btn); if (t) t.textContent = btn.disabled ? 'Ish joyida emassiz' : 'Ishga keldim'; }
 }
-const RC = 2 * Math.PI * 53, RMAX = 13;
-const ringSvg = h => `<svg class="ring" viewBox="0 0 120 120" aria-hidden="true"><circle class="trk" cx="60" cy="60" r="53"/><circle class="val" id="ringVal" ${h > 0 ? '' : 'hidden style="display:none"'} cx="60" cy="60" r="53" stroke-dasharray="${RC}" stroke-dashoffset="${RC * (1 - Math.min(1, Math.max(.004, h / RMAX)))}"/>${[2, 5.5, 10.5, 12.5].map(t => { const a = t / RMAX * 2 * Math.PI; return `<line class="tick" x1="${60 + 46 * Math.cos(a)}" y1="${60 + 46 * Math.sin(a)}" x2="${60 + 60 * Math.cos(a)}" y2="${60 + 60 * Math.sin(a)}"/>`; }).join('')}</svg>`;
+/* Ish vaqti — payvand choki. To'liq aylana 13 soat, har 6 daqiqada bitta donacha.
+   HEAT: donacha qo'yilganiga qancha bo'lsa, rangi shunga qarab soviydi: oq-issiq, cho'g', kulrang po'lat. */
+const RMAX = 13, RN = 130, SEG = [[2, .5], [5.5, 1], [10.5, 1.25], [12.5, 1.5]];
+const HEAT = [[0, 255, 246, 226], [1, 255, 226, 158], [3, 255, 190, 94], [8, 255, 146, 58], [17, 226, 104, 46], [29, 172, 99, 74], [46, 146, 138, 146], [70, 172, 179, 187]];
+const heat = a => { let i = 1; while (i < HEAT.length - 1 && a > HEAT[i][0]) i++; const p = HEAT[i - 1], q = HEAT[i], t = Math.min(1, (a - p[0]) / (q[0] - p[0])); return `rgb(${[1, 2, 3].map(k => Math.round(p[k] + (q[k] - p[k]) * t))})`; };
+const beads = h => h > 0 ? Math.max(1, Math.min(RN, Math.round(h * 10))) : 0;
+const rim = (r, h) => { const a = (h / RMAX * 360 - 90) * Math.PI / 180; return `${(160 + r * Math.cos(a)).toFixed(1)} ${(160 + r * Math.sin(a)).toFixed(1)}`; };
+let drawnBeads = 0;
+function weldSvg(h, live) {
+  const n = drawnBeads = beads(h), arc = (r, w, c, o) => `<circle cx="160" cy="160" r="${r}" transform="rotate(-90 160 160)" fill="none" stroke="${c}" stroke-opacity="${o}" stroke-width="${w}" stroke-dasharray="${(2 * Math.PI * r * n / RN).toFixed(1)} 999"/>`;
+  let base = '', b = '';
+  for (let i = 0; i < RMAX; i++) if (!SEG.some(x => Math.abs(x[0] - i) < .6)) base += `<path class="tk" d="M${rim(142.5, i)}L${rim(146, i)}"/>`;
+  SEG.forEach(([t, v]) => { const on = h >= t ? ' on' : '', [x, y] = rim(162, t).split(' '); base += `<path class="tk k${on}" d="M${rim(142, t)}L${rim(148, t)}"/><text class="lab${on}" x="${x}" y="${+y + 5}">${v}</text>`; });
+  base += '<circle cx="160" cy="160" r="126" fill="none" stroke="#24282C" stroke-width="26"/><circle cx="160" cy="160" r="126" fill="none" stroke="#0C0E10" stroke-width="21"/><circle cx="160" cy="160" r="136.8" fill="none" stroke="url(#wRim)" stroke-width="1.3"/>';
+  for (let i = 0; i < n; i++) b += `<use href="#wBead" fill="${heat(live ? n - 1 - i : 99)}" transform="rotate(${((i + .5) * 360 / RN).toFixed(1)} 160 160)"/>`;
+  return `<svg class="weld" viewBox="0 0 320 320" aria-hidden="true">${base}</svg>${n ? `<div class="beads"><svg viewBox="0 0 320 320" aria-hidden="true">${b}${arc(118.6, 5, '#120A04', .4)}${arc(134, 3.4, '#120A04', .34)}${arc(128.6, 1.5, '#fff', .3)}</svg></div>` : ''}`;
+}
+/* chokning qizib turgan uchi: faqat ish davom etayotganda */
+const torchSvg = h => `<svg class="torch" viewBox="0 0 320 320" aria-hidden="true"><g transform="rotate(${(beads(h) * 360 / RN).toFixed(1)} 160 160)"><circle cx="160" cy="34" r="74" fill="url(#wGlow)"/><circle cx="160" cy="34" r="17" fill="url(#wCore)"/></g></svg>`;
+/* ish boshlanganda chok boshidan bir marta uchqun sachraydi */
+function sparks() {
+  const f = $('#v-bugun .forge'); if (!f || !f.animate || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  const r = f.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.width * .106;
+  for (let n = 0; n < 28; n++) {
+    const s = document.createElement('i'), a = (Math.random() - .5) * 2.9 - Math.PI / 2, k = 60 + Math.random() * 130, dx = Math.cos(a) * k, dy = Math.sin(a) * k * .7, g = 60 + Math.random() * 110, deg = a * 57.3;
+    s.className = 'spark'; s.style.cssText = `left:${x - 5}px;top:${y - 1}px`; document.body.append(s);
+    s.animate([{ transform: `rotate(${deg}deg)`, opacity: 1 }, { transform: `translate(${dx * .75}px,${dy}px) rotate(${deg}deg)`, opacity: 1, offset: .4 }, { transform: `translate(${dx * 1.15}px,${dy + g}px) rotate(${dx > 0 ? 75 : 105}deg) scaleX(.25)`, opacity: 0 }], { duration: 650 + Math.random() * 600, easing: 'cubic-bezier(.16,.62,.5,1)' }).onfinish = () => s.remove();
+  }
+}
 
 /* keyingi stavkagacha qancha qoldi; qator faqat chiziqchadan keyin bo'linadi */
-const nextText = h => { const n = [[2, 0.5], [5.5, 1], [10.5, 1.25], [12.5, 1.5]].find(x => h < x[0]); return n ? `Yana ${hText(n[0] - h)} —`.replace(/ /g, '\u00a0') + ` ${n[1]}\u00a0kun` : 'Eng yuqori stavka'; };
+const nextText = h => { const n = SEG.find(x => h < x[0]); return n ? `${n[1]}\u00a0kunga ` + `${hText(n[0] - h)} qoldi`.replace(/ /g, '\u00a0') : 'Eng yuqori stavka'; };
 VIEWS.bugun = el => {
   const id = U.key, os = openShift(id), i = dayInfo(os ? os.date : today(), id), p = planOf(today(), id), mine = orders().filter(o => isLive(o) && (o.workers || {})[id]);
-  const main = os ? `<div class="forge">${ringSvg(i.hours)}<div class="forge-in"><span class="mut small">${hm(os.shift.in)} dan beri</span><span class="timer" id="timer">${hms(i.hours * 36e5)}</span><span class="stv" id="stv">${i.stavka} kun</span><span class="mut small" id="nextStv">${nextText(i.hours)}</span></div></div><button class="btn hot big" data-act="checkOut">${ic('log-out')}<span>Ishdan ketdim</span></button>`
-    : i.shifts.length ? `<div class="forge">${ringSvg(i.hours)}<div class="forge-in"><span class="mut small">Bugun ishladingiz</span><span class="timer">${i.stavka} kun</span><span class="stv">${hText(i.hours)}</span><span class="mut small num">${shiftText(i)}</span></div></div><button class="btn big" id="inBtn" data-act="checkIn">${ic('flame')}<span>2-smena: qo‘shimcha ish</span></button><p id="gpsLine" class="small mut" style="text-align:center"></p>`
-      : `<div class="forge">${ringSvg(0)}<button class="forge-in" id="inBtn" data-act="checkIn">${ic('flame')}<b class="lbl">Ishga keldim</b></button></div><p id="gpsLine" class="mut" style="text-align:center"></p>`;
-  put(el, `<div class="card row between"><div><div class="clock" id="clock">${hm(now())}</div><div class="mut small" style="margin-top:4px">Ish vaqti ${cfg('workStart')} – ${cfg('workEnd')}</div></div>${place1(os)}</div>
+  const gps = '<p class="gps" id="gpsLine"></p>';
+  const main = os ? `<div class="forge">${weldSvg(i.hours, true)}<div class="disc"><span class="mut small">${hm(os.shift.in)} dan beri</span><span class="timer" id="timer">${hms(i.hours * 36e5)}</span><span class="stv" id="stv">${i.stavka} kun</span><span class="mut" id="nextStv">${nextText(i.hours)}</span></div>${torchSvg(i.hours)}</div><button class="btn hot big" data-act="checkOut">${ic('log-out')}<span>Ishdan ketdim</span></button>`
+    : i.shifts.length ? `<div class="forge">${weldSvg(i.hours)}<div class="disc"><span class="mut small">Bugun ishladingiz</span><span class="timer">${i.stavka} kun</span><span class="stv">${hText(i.hours)}</span><span class="mut small num">${shiftText(i)}</span></div></div><button class="btn big" id="inBtn" data-act="checkIn">${ic('flame')}<span>2-smena: qo‘shimcha ish</span></button>${gps}`
+      : `<div class="forge"><span class="halo"></span>${weldSvg(0)}<button class="disc" id="inBtn" data-act="checkIn">${ic('flame')}<b class="lbl">Ishga keldim</b></button></div>${gps}`;
+  put(el, `${main}
   ${!i.shifts.length && !os ? `<div class="card"><h3>Bugun ishga chiqasizmi?</h3><div class="row"><button class="btn grow ${p && p.v === 'yes' ? 'okb' : ''}" data-act="plan" data-v="yes">${ic('check')}<span>Chiqaman</span></button><button class="btn grow ${p && p.v === 'no' ? 'danger' : ''}" data-act="plan" data-v="no">${ic('x')}<span>Chiqmayman</span></button></div></div>` : ''}
-  ${main}
-  <button class="btn" data-act="report" data-id="">${ic('camera')}<span>Bugungi ish atchoti: rasm yoki video</span></button>
+  <div class="plate strip"><div><b id="clock">${hm(now())}</b><span>Hozir</span></div><div><b>${cfg('workStart')}–${cfg('workEnd')}</b><span>Ish vaqti</span></div><div><b class="txt">${esc(os ? os.shift.place || 'Ishdasiz' : (S.workplace || {}).name || 'Belgilanmagan')}</b><span>Ish joyi</span></div></div>
+  <button class="btn big" data-act="report" data-id="">${ic('camera')}<span>Ish atchoti: rasm yoki video</span></button>
   ${mine.length ? `<div class="sec"><h2>Menga berilgan ishlar</h2></div>${mine.slice(0, 3).map(orderCard).join('')}` : ''}`);
   drawGps();
 };
-const place1 = os => os ? `<div style="text-align:right;min-width:0"><span class="tag g">Ishdasiz</span><div class="mut small ellip" style="margin-top:4px;max-width:46vw">${esc(os.shift.place || '')}</div></div>` : '';
 
 async function checkIn(d, btn) {
   if (openShift(U.key)) return;
@@ -854,7 +916,7 @@ async function checkIn(d, btn) {
     if (!inside(n)) { btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); chime('alarm'); return toast(`Ish joyidan ${distText(n.d)} uzoqdasiz. ${n.radius} m ichida bo‘lsangiz bosiladi.`, 'err'); }
     const t = now(), date = dkey(t), first = !dayInfo(date, U.key).shifts.length, late = first ? Math.round((t - at(date, cfg('workStart'))) / 6e4) : 0;
     commit({ [`attendance/${date}/${U.key}/shifts/${uid('s')}`]: { in: t, place: n.name, gpsIn: g }, ['locations/' + U.key]: { lat: g.lat, lng: g.lng, ts: t }, ...note('boss', `${U.name} ${first ? 'ishga keldi' : '2-smenani boshladi'}: ${hm(t)}, ${n.name}${late > 15 ? `, ${hText(late / 60)} kechikdi` : ''}`, 'davomat') });
-    chime('ok'); navigator.vibrate && navigator.vibrate(60); toast('Ish vaqti boshlandi. Omad!');
+    chime('ok'); navigator.vibrate && navigator.vibrate(60); toast('Ish vaqti boshlandi. Omad!'); setTimeout(sparks, 60);
   } catch (e) { gErr = gpsErr(e); toast(gErr, 'err'); }
   finally { btn.classList.remove('busy'); btn.disabled = false; drawGps(); gpsStart(); }
 }
@@ -873,11 +935,11 @@ VIEWS.kalendar = el => {
   let cells = '', miss = 0;
   for (let n = 1; n <= daysIn(ym); n++) {
     const k = `${ym}-${pad(n)}`, i = dayInfo(k, id), c = i.shifts.length || i.manual, sun = wday(k) === 0, m = !c && !sun && k < t && k >= start; if (m) miss++;
-    cells += `<button data-act="wDay" data-d="${k}" class="${c ? (i.stavka >= 1 ? 'full' : 'came') : m ? 'miss' : ''} ${sun ? 'sun' : ''} ${k > t ? 'fut' : ''} ${k === t ? 'today' : ''} ${k === V.wDate ? 'sel' : ''}" aria-label="${dName(k)}">${n}<small>${c ? i.stavka : m ? '–' : ''}</small></button>`;
+    cells += `<button data-act="wDay" data-d="${k}" class="${c ? (i.stavka > 1.25 ? 'k4' : i.stavka > 1 ? 'k3' : i.stavka >= 1 ? 'k2' : 'k1') : m ? 'miss' : ''} ${sun ? 'sun' : ''} ${k > t ? 'fut' : ''} ${k === t ? 'today' : ''} ${k === V.wDate ? 'sel' : ''}" aria-label="${dName(k)}">${n}<small>${c ? i.stavka : m ? '–' : ''}</small></button>`;
   }
   const d = V.wDate, i = dayInfo(d, id), R = list(S.reports).filter(r => r.from === id && dkey(r.ts) === d);
-  put(el, `<div class="card">${monthBar(ym, 'wMonth', `${workdays(ym)} ish kuni`)}<div class="cal" style="margin-top:12px">${calHead}${calPad(ym)}${cells}</div><div class="legend"><span><i style="background:var(--dot-full)"></i>To‘liq kun</span><span><i style="background:var(--dot-part)"></i>Yarim kun</span><span><i style="background:var(--dot-miss)"></i>Kelmagan</span></div></div>
-  <div class="card stats"><div class="stat"><b>${+st.stavka.toFixed(2)} kun</b><span>stavka</span></div><div class="stat"><b>${st.came}</b><span>kelgan kun</span></div><div class="stat"><b>${miss}</b><span>kelmagan kun</span></div><div class="stat"><b>${st.hours.toFixed(1)}</b><span>soat</span></div></div>
+  put(el, `<div class="card">${monthBar(ym, 'wMonth', `${workdays(ym)} ish kuni`)}<div class="cal" style="margin-top:14px">${calHead}${calPad(ym)}${cells}</div><div class="legend"><span><i style="background:var(--k1)"></i>0.5</span><span><i style="background:var(--k2)"></i>1 kun</span><span><i style="background:var(--k3)"></i>1.25</span><span><i style="background:var(--k4)"></i>1.5</span><span><i style="background:var(--bad-line)"></i>Kelmagan</span></div></div>
+  <div class="card stats"><div class="stat"><b>${+st.stavka.toFixed(2)} kun</b><span>stavka</span></div><div class="stat"><b>${st.came}</b><span>kelgan</span></div><div class="stat"><b>${miss}</b><span>kelmagan</span></div><div class="stat"><b>${st.hours.toFixed(1)}</b><span>soat</span></div></div>
   <div class="card"><h3>${dFull(d)}</h3>${i.shifts.length || i.manual ? `<div class="kv"><span>Vaqt</span><span class="num">${shiftText(i) || 'qo‘lda'}</span></div><div class="kv"><span>Ishlagan</span><span>${hText(i.hours)}</span></div><div class="kv"><span>Stavka</span><span>${i.stavka} kun${i.manual ? ' (boshliq belgilagan)' : ''}</span></div>${i.missing ? '<p class="warn small">Ketgan vaqtingiz belgilanmagan. Boshliqqa ayting.</p>' : ''}` : `<p class="mut">${wday(d) === 0 ? 'Yakshanba, dam olish kuni' : d > t ? 'Bu kun hali kelmagan' : 'Bu kuni ishga kelish belgilanmagan'}</p>`}</div>${R.map(r => reportCard(r, true)).join('')}`);
 };
 VIEWS.ishlar = el => {
@@ -886,8 +948,9 @@ VIEWS.ishlar = el => {
 };
 VIEWS.men = el => {
   const id = U.key, ym = V.wYm, st = monthStats(id, ym), w = worker(id) || {}, R = list(S.requests).filter(r => r.workerId === id).sort((a, b) => b.ts - a.ts).slice(0, 8), T = list(S.tools).filter(t => ((t.holders || {})[id] || {}).qty > 0), kv = (a, b) => `<div class="kv"><span>${a}</span><span>${b}</span></div>`;
-  put(el, `<div class="card">${monthBar(ym, 'wMonth')}<p class="mut" style="margin-top:14px">${st.net < 0 ? 'Ortiqcha olingan' : 'Olishim kerak'}</p><div class="hero-num ${st.net < 0 ? 'bad' : ''}">${money(Math.abs(st.net))} <span style="font-size:17px">so‘m</span></div><div style="margin-top:10px">${kv('Ishladim', `${+st.stavka.toFixed(2)} kun, ${st.hours.toFixed(1)} soat`)}${kv('1 kunlik haq', som(rateAt(w, ym === today().slice(0, 7) ? today() : ym + '-28')))}${kv('Hisoblandi', som(st.earned))}${kv('Bonus', '+ ' + som(st.bonus))}${kv('Jarima', '− ' + som(st.jarima))}${kv('Avans', '− ' + som(st.avans))}${st.oylik ? kv('Olingan oylik', '− ' + som(st.oylik)) : ''}</div><button class="btn" style="width:100%;margin-top:12px" data-act="payslip" data-w="${id}" data-m="${ym}">${ic('file-text')}<span>Vedomostni ko‘rish</span></button></div>
+  put(el, `<div class="hero"><p class="mut">${st.net < 0 ? 'Ortiqcha olingan' : 'Olishim kerak'}</p>${big(Math.abs(st.net), st.net < 0 ? 'bad' : '')}</div>
   <button class="btn hot big" data-act="newRequest">${ic('hand-coins')}<span>Avans yoki ruxsat so‘rash</span></button>
+  <div class="card">${monthBar(ym, 'wMonth')}<div style="margin-top:10px">${kv('Ishladim', `${+st.stavka.toFixed(2)} kun, ${st.hours.toFixed(1)} soat`)}${kv('1 kunlik haq', som(rateAt(w, ym === today().slice(0, 7) ? today() : ym + '-28')))}${kv('Hisoblandi', som(st.earned))}${kv('Bonus', '+ ' + som(st.bonus))}${kv('Jarima', '− ' + som(st.jarima))}${kv('Avans', '− ' + som(st.avans))}${st.oylik ? kv('Olingan oylik', '− ' + som(st.oylik)) : ''}</div><button class="btn" style="width:100%;margin-top:12px" data-act="payslip" data-w="${id}" data-m="${ym}">${ic('file-text')}<span>Vedomostni ko‘rish</span></button></div>
   ${R.length ? `<div class="card"><h3>Zayavkalarim</h3>${R.map(r => `<div class="li"><div class="grow"><div class="t">${REQ[r.type]}${r.type === 'avans' ? ': ' + som(r.amount) : r.date ? ': ' + dName(r.date) : ''}</div>${r.text ? `<div class="mut small break">${esc(r.text)}</div>` : ''}</div><span class="tag ${r.status === 'ok' ? 'g' : r.status === 'no' ? 'r' : 'y'}">${r.status === 'ok' ? 'Tasdiqlandi' : r.status === 'no' ? 'Rad etildi' : 'Kutilmoqda'}</span></div>`).join('')}</div>` : ''}
   ${st.ops.length ? `<div class="card"><h3>Avans, bonus, jarimalar</h3>${st.ops.map(c => `<div class="li"><div class="grow"><span class="tag ${CASH[c.type][1]}">${CASH[c.type][0]}</span> <span class="mut small">${dName(c.date)}</span>${c.note ? `<div class="small break" style="margin-top:3px">${esc(c.note)}</div>` : ''}</div><b class="money">${money(c.amount)}</b></div>`).join('')}</div>` : ''}
   <div class="card"><h3>Menga berilgan instrumentlar</h3>${T.map(t => `<div class="li">${ic('wrench')}<div class="grow t">${esc(t.name)}</div><b>${t.holders[id].qty} ta</b></div>`).join('') || '<p class="mut">Sizga instrument biriktirilmagan.</p>'}</div>
@@ -1005,11 +1068,11 @@ const A = {
   confirmNo: () => closeSheet('sh-confirm'), confirmYes: () => { const f = confirmFn; confirmFn = null; closeSheet('sh-confirm'); f && f(); },
   togglePass: (d, b) => { const i = $('#passInput'), s = i.type === 'password'; i.type = s ? 'text' : 'password'; b.innerHTML = ic(s ? 'eye-off' : 'eye'); },
   logout: () => ask('Ilovadan chiqasizmi?', 'Chiqish', logout),
-  openNotifs: () => { const seen = readTs('notif'); openDyn('Bildirishnomalar', () => { const N = myNotes().slice(0, 60); return N.length ? `<div>${N.map(noteRow).join('')}</div>` : `<div class="empty">${ic('bell')}<b>Hozircha jim</b>Yangi voqealar shu yerda chiqadi.</div>`; }); if (myNotes().some(n => n.ts > seen)) commit({ [`reads/${U.key}/notif`]: now() }); },
+  openNotifs: () => { const seen = readTs('notif'); openDyn('Bildirishnomalar', () => { const N = myNotes().slice(0, 60); return N.length ? `<div class="card list">${N.map(noteRow).join('')}</div>` : `<div class="empty">${ic('bell')}<b>Hozircha jim</b>Yangi voqealar shu yerda chiqadi.</div>`; }); if (myNotes().some(n => n.ts > seen)) commit({ [`reads/${U.key}/notif`]: now() }); },
   noteGo: d => { closeSheet('sh-dyn'); if (d.v && TITLES.hasOwnProperty(d.v)) go(d.v); },
   /* davomat */
   calDay: d => { V.date = d.d; render(true); }, calToday: () => { V.date = today(); V.ym = today().slice(0, 7); render(true); }, calMonth: d => { V.ym = addMonth(V.ym, +d.n); render(true); },
-  openDay: d => daySheet(d.w, d.d),
+  openDay: d => daySheet(d.w, d.d), openNow: d => daySheet(d.w, d.d),
   setStavka: d => commit({ [`attendance/${d.d}/${d.w}/override`]: d.v === 'auto' ? null : +d.v }),
   zeroUnder: d => { const p = {}; workersOn().forEach(w => { const i = dayInfo(d.d, w.id); if (i.shifts.length && !i.open && i.hours < 2 && i.stavka > 0) p[`attendance/${d.d}/${w.id}/override`] = 0; }); commit(p); toast('2 soatga yetmaganlar 0 kun qilindi'); },
   bossClose: d => { const s = S.attendance[d.d][d.w].shifts[d.id], e = d.d === today() ? now() : Math.max(s.in, at(d.d, cfg('workEnd'))); ask(`Smena ${hm(e)} da yopilsinmi?`, 'Yopish', () => commit({ [`attendance/${d.d}/${d.w}/shifts/${d.id}/out`]: e, ...note(d.w, `Boshliq ${dName(d.d)} smenangizni ${hm(e)} da yopdi`, 'kalendar') })); },
@@ -1099,8 +1162,8 @@ document.addEventListener('click', e => {
   if (b.id !== 'matDel' && b.dataset.act === 'newMaterial' && $('#matDel')) $('#matDel').hidden = true;
   const f = A[b.dataset.act]; if (f) { if (b.tagName !== 'A') e.preventDefault(); f(b.dataset, b, e); }
 });
-/* to'lqin effekti */
-document.addEventListener('pointerdown', e => { const b = e.target.closest('.btn,button.card,.forge-in'); if (!b || b.disabled) return; const r = b.getBoundingClientRect(), s = document.createElement('i'), z = Math.max(r.width, r.height) * 2.1; if (!b.classList.contains('btn')) return; s.className = 'rip'; s.style.cssText = `width:${z}px;height:${z}px;left:${e.clientX - r.left}px;top:${e.clientY - r.top}px`; b.append(s); setTimeout(() => s.remove(), 620); });
+/* bosilganda: jez tugma yaltiraydi, po'lat tugmada to'lqin yuradi */
+document.addEventListener('pointerdown', e => { const b = e.target.closest('.btn'); if (!b || b.disabled) return; const r = b.getBoundingClientRect(), s = document.createElement('i'), z = Math.max(r.width, r.height) * 2.1; if (b.classList.contains('hot')) s.className = 'glint'; else { s.className = 'rip'; s.style.cssText = `width:${z}px;height:${z}px;left:${e.clientX - r.left}px;top:${e.clientY - r.top}px`; } b.append(s); setTimeout(() => s.remove(), 640); });
 /* pul maydonlari: 4500000 -> 4 500 000 */
 document.addEventListener('input', e => {
   const i = e.target; if (!i.matches) return;
@@ -1222,7 +1285,7 @@ function setupGlass() {                      // Chromium: chetlarida nur sinadig
   }
   g.putImageData(im, 0, 0); let s = $('#lgsvg'); if (!s) { s = document.createElement('div'); s.id = 'lgsvg'; s.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden'; document.body.append(s); }
   s.innerHTML = `<svg width="0" height="0"><filter id="lgf" x="0" y="0" width="${w}" height="${h}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feImage href="${c.toDataURL()}" x="0" y="0" width="${w}" height="${h}" result="m"/><feDisplacementMap in="SourceGraphic" in2="m" scale="46" xChannelSelector="R" yChannelSelector="G"/></filter></svg>`;
-  d.style.setProperty('--lg', 'blur(7px) url(#lgf) saturate(1.6) brightness(1.05)'); d.classList.add('refract');
+  d.style.setProperty('--lg', 'blur(7px) url(#lgf) saturate(1.5) brightness(.8)'); d.classList.add('refract');
 }
 let rsT = 0; addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(setupGlass, 250); });
 
@@ -1233,7 +1296,7 @@ function incoming() {
   local.notif = Math.max(local.notif || 0, ...N.map(n => n.ts)); local.msg = Math.max(local.msg || 0, ...myChats().flatMap(c => msgs(c.key).map(m => m.ts))); lsSet(LS_LOCAL, local);
   const all = [...N.map(n => ({ ts: n.ts, t: n.text, v: n.view, h: 'SamRaf Davomat' })), ...M.map(m => ({ ts: m.ts, t: `${nameOf(m.from)}: ${m.text || KIND[m.kind]}`, v: 'chat', h: m.chat.peer === 'group' ? 'Umumiy gruppa' : 'Yangi xabar' }))].sort((a, b) => a.ts - b.ts);
   if (!all.length) return; const l = all[all.length - 1];
-  chime('msg'); toast(all.length > 3 ? `${all.length} ta yangi xabar bor` : l.t); if (document.hidden) all.slice(-3).forEach(x => sysNote(x.h, x.t, x.v));
+  chime('msg'); toast(all.length > 3 ? `${all.length} ta yangi xabar bor` : l.t, 'note'); if (document.hidden) all.slice(-3).forEach(x => sysNote(x.h, x.t, x.v));
 }
 function housekeeping() {                    // baza shishib ketmasligi uchun eskilarini tozalash
   if (!U || U.role !== 'admin' || !synced || syncState !== 'on') return; const p = {}, ids = [];
@@ -1251,7 +1314,7 @@ setInterval(() => {
   if (U.role !== 'worker') return;
   const os = openShift(U.key);
   if (os && view === 'bugun') {
-    const h = os.info.hours, tm = $('#timer'); if (tm) { tm.textContent = hms(h * 36e5); $('#stv').textContent = os.info.stavka + ' kun'; const nx = $('#nextStv'), tx = nextText(h); if (nx.textContent !== tx) nx.textContent = tx; $('#ringVal').style.strokeDashoffset = RC * (1 - Math.min(1, Math.max(.004, h / RMAX))); if (new Date(t).getSeconds() === 0) render(); }
+    const h = os.info.hours, tm = $('#timer'); if (tm) { tm.textContent = hms(h * 36e5); $('#stv').textContent = os.info.stavka + ' kun'; const nx = $('#nextStv'), tx = nextText(h); if (nx.textContent !== tx) nx.textContent = tx; if (new Date(t).getSeconds() === 0 || beads(h) !== drawnBeads) render(); }
   }
   const end = os && at(os.date, cfg('workEnd')), due = os && os.shift.in < end && t >= end && Date.now() > (local.snooze || 0), b = $('#banner');
   if (due && b.hidden) { b.innerHTML = `<p>Soat ${cfg('workEnd')} dan o‘tdi. Ishdan ketdingizmi?</p><div class="row"><button class="btn hot grow" data-act="checkOut">Ishdan ketdim</button><button class="btn grow" data-act="stillWorking">Hali ishlayapman</button></div>`; b.hidden = false; }
