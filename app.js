@@ -49,7 +49,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 /* ===================== 2. MA'LUMOTLAR, HIMOYA VA FIREBASE ===================== */
 const PROJECT = 'samraf-davomat-3a653';
 const DB_ROOT = `https://${PROJECT}-default-rtdb.firebaseio.com`;
-const API_KEY = 'WEB_API_KALIT';           // Firebase "Web API Key". Bu parol emas: bazani pastdagi RULES himoya qiladi
+const API_KEY = 'AIzaSyDQnNOpLlDelY4Zya1jmA2BJc0ecoopa9U';   // Firebase "Web API Key". Bu parol emas: bazani pastdagi RULES himoya qiladi
 const AUTH = 'https://identitytoolkit.googleapis.com/v1/accounts:', MAIL = '@samraf.example.com';   // login ichkarida shu manzilga aylanadi, xat yuborilmaydi
 const LS_STATE = 'samraf_davomat_state_v2', LS_OUT = 'samraf_davomat_outbox_v2', LS_SESS = 'samraf_davomat_session_v2', LS_LOCAL = 'samraf_davomat_local_v1', LS_SETUP = 'samraf_davomat_setup';
 
