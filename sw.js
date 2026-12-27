@@ -1,6 +1,6 @@
 /* SamRaf Davomat — Service Worker.
-   Fayllar o'zgarganda CACHE_NAME versiyasini oshiring: v6 -> v7 */
-const CACHE_NAME = 'samraf-davomat-v6';
+   Fayllar o'zgarganda CACHE_NAME versiyasini oshiring: v7 -> v8 */
+const CACHE_NAME = 'samraf-davomat-v7';
 const SHELL = ['./', './index.html', './style.css', './app.js', './manifest.json', './icon.png', './icon-192.png', './icon-maskable.png', './apple-touch-icon.png'];
 const CDN = ['unpkg.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
