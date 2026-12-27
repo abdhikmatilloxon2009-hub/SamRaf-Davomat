@@ -579,7 +579,7 @@ VIEWS.davomat = el => {
       <button data-act="newManual"><span class="o">${ic('clock-plus')}</span>Qo‘lda davomat</button>
     </div>
     <div class="card">${monthBar(ym, 'calMonth', `${workdays(ym)} ish kuni, yakshanbasiz`)}<div class="cal" style="margin-top:12px">${calHead}${calPad(ym)}${cells}</div>
-      <div class="legend"><span><i style="background:#8FD0AC"></i>Hamma keldi</span><span><i style="background:#9FB2CF"></i>Qisman</span><span>Raqam — kelganlar soni</span></div></div>
+      <div class="legend"><span><i style="background:#8FD0AC"></i>Hamma keldi</span><span><i style="background:#9DBBFF"></i>Qisman</span><span>Raqam — kelganlar soni</span></div></div>
     <div class="sec"><h2>${d === t ? 'Bugun' : dFull(d)}</h2>${d !== t ? '<button class="btn mini" data-act="calToday">Bugunga</button>' : ''}</div>
     ${under.length ? `<button class="btn" data-act="zeroUnder" data-d="${d}">2 soatga yetmaganlarni 0 kun qilish (${under.length})</button>` : ''}
     ${rows || empty('users', 'Hali ishchi yo‘q', 'Birinchi ishchini qo‘shing, login va paroli tayyor bo‘ladi.', '<button class="btn hot" data-act="newWorker">Ishchi qo‘shish</button>')}`);
@@ -648,7 +648,7 @@ function chart7() {
   const bar = (x, v, col) => { const h = v / max * H; if (!v) return ''; const r = Math.min(4, h), y = H - h; return `<path fill="${col}" d="M${x} ${H}V${y + r}q0-${r} ${r}-${r}h${12 - 2 * r}q${r} 0 ${r} ${r}V${H}z"/>`; };
   const tip = D[6];
   return `<div class="chart"><div class="legend" style="margin:0 0 12px"><span><i style="background:var(--in)"></i>Kirim</span><span><i style="background:var(--out)"></i>Chiqim</span></div>
-  <svg viewBox="0 -8 ${W} ${H + 30}" role="img" aria-label="Oxirgi 7 kun kirim va chiqim">${[0, .5, 1].map(k => `<line x1="${L}" x2="${W}" y1="${H - k * H}" y2="${H - k * H}" stroke="${k ? '#E4E8EE' : '#B4BECB'}"/><text x="0" y="${H - k * H + 4}" font-size="10">${k ? sh(max * k).toString().replace(' mln', 'mln').replace(' ming', 'k').replace(' mlrd', 'mlrd') : 0}</text>`).join('')}
+  <svg viewBox="0 -8 ${W} ${H + 30}" role="img" aria-label="Oxirgi 7 kun kirim va chiqim">${[0, .5, 1].map(k => `<line x1="${L}" x2="${W}" y1="${H - k * H}" y2="${H - k * H}" stroke="${k ? '#E2E8F5' : '#B4BECB'}"/><text x="0" y="${H - k * H + 4}" font-size="10">${k ? sh(max * k).toString().replace(' mln', 'mln').replace(' ming', 'k').replace(' mlrd', 'mlrd') : 0}</text>`).join('')}
   ${D.map((x, n) => { const cx = L + n * cw + cw / 2; return `<rect class="hit ${n === 6 ? 'on' : ''}" x="${L + n * cw}" y="-8" width="${cw}" height="${H + 30}" rx="8" data-act="barTip" data-t="${esc(dName(x.d))}|${x.i}|${x.o}"/><g pointer-events="none">${bar(cx - 13, x.i, 'var(--in)')}${bar(cx + 1, x.o, 'var(--out)')}<text x="${cx}" y="${H + 16}" text-anchor="middle">${WD[(wday(x.d) + 6) % 7]}</text></g>`; }).join('')}</svg>
   <p class="tip" id="barTip">${tipText(dName(tip.d), tip.i, tip.o)}</p></div>
   <details class="tbl"><summary>Jadval ko‘rinishi</summary><table><tr><th>Kun</th><th class="n">Kirim</th><th class="n">Chiqim</th></tr>${D.map(x => `<tr><td>${dName(x.d)}</td><td class="n">${money(x.i)}</td><td class="n">${money(x.o)}</td></tr>`).join('')}</table></details>`;
@@ -687,7 +687,7 @@ const pin = (html, c) => L.divIcon({ className: '', iconSize: [36, 36], iconAnch
 VIEWS.xarita = async () => {
   const wp = S.workplace, os = orders().filter(o => isLive(o) && o.gps), ls = Object.entries(S.locations || {}).filter(e => activeWorker(e[0]) && e[1].lat);
   put($('#xaritaTop'), wp ? `<div class="card row">${ic('map-pin')}<div class="grow"><b>${esc(wp.name || 'Asosiy ish joyi')}</b><div class="mut small">Radius ${wp.radius} m</div></div><button class="btn mini" data-act="pickWorkplace">O‘zgartirish</button></div>` : `<div class="card alert"><h3 style="margin-bottom:4px">Ish joyi belgilanmagan</h3><p class="mut" style="margin-bottom:12px">Ishchilar faqat siz belgilagan radius ichida ishga kelganini bosa oladi.</p><button class="btn hot" data-act="pickWorkplace">${ic('map-pin')}<span>Ish joyini belgilash</span></button></div>`);
-  put($('#xaritaList'), `<div class="card">${os.map(o => `<button class="li" style="width:100%;text-align:left" data-act="flyTo" data-lat="${o.gps.lat}" data-lng="${o.gps.lng}"><span style="color:var(--navy-hover)">${ic('hammer')}</span><div class="grow"><div class="t ellip">${esc(o.title)}</div><div class="mut small">Zakaz, radius ${o.gps.radius} m</div></div></button>`).join('')}${ls.map(([w, g]) => `<button class="li" style="width:100%;text-align:left" data-act="flyTo" data-lat="${g.lat}" data-lng="${g.lng}">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div><div class="mut small">${dName(dkey(g.ts))}, ${hm(g.ts)} dagi joyi</div></div></button>`).join('') || (os.length ? '' : '<p class="mut">Zakaz va ishchilarning joylashuvi shu yerda chiqadi.</p>')}</div>`);
+  put($('#xaritaList'), `<div class="card">${os.map(o => `<button class="li" style="width:100%;text-align:left" data-act="flyTo" data-lat="${o.gps.lat}" data-lng="${o.gps.lng}"><span style="color:var(--brand2)">${ic('hammer')}</span><div class="grow"><div class="t ellip">${esc(o.title)}</div><div class="mut small">Zakaz, radius ${o.gps.radius} m</div></div></button>`).join('')}${ls.map(([w, g]) => `<button class="li" style="width:100%;text-align:left" data-act="flyTo" data-lat="${g.lat}" data-lng="${g.lng}">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div><div class="mut small">${dName(dkey(g.ts))}, ${hm(g.ts)} dagi joyi</div></div></button>`).join('') || (os.length ? '' : '<p class="mut">Zakaz va ishchilarning joylashuvi shu yerda chiqadi.</p>')}</div>`);
   try { await leaflet(); } catch { if (!live) $('#liveMap').innerHTML = '<p class="empty">Xarita yuklanmadi. Internetni tekshiring.</p>'; return; }
   if (view !== 'xarita') return;
   const first = !live;
@@ -695,9 +695,9 @@ VIEWS.xarita = async () => {
   live.invalidateSize(); liveL.clearLayers();
   const b = [], add = (g, m) => { m.addTo(liveL); b.push([g.lat, g.lng]); };
   const useI = n => `<svg class="ic"><use href="#i-${n}"/></svg>`;
-  if (wp) { L.circle([wp.lat, wp.lng], { radius: wp.radius, color: '#1E2E4A', weight: 2, fillOpacity: .12 }).addTo(liveL); add(wp, L.marker([wp.lat, wp.lng], { icon: pin(useI('flame'), '#1E2E4A') }).bindPopup(esc(wp.name || 'Asosiy ish joyi'))); }
-  os.forEach(o => { L.circle([o.gps.lat, o.gps.lng], { radius: o.gps.radius, color: '#4A648F', weight: 1.5, fillOpacity: .08 }).addTo(liveL); add(o.gps, L.marker([o.gps.lat, o.gps.lng], { icon: pin(useI('hammer'), '#4A648F') }).bindPopup(esc(o.title))); });
-  ls.forEach(([w, g]) => add(g, L.marker([g.lat, g.lng], { icon: pin(esc(nameOf(w).slice(0, 2).toUpperCase()), '#5E6B7E') }).bindPopup(`${esc(nameOf(w))}<br>${dName(dkey(g.ts))}, ${hm(g.ts)}`)));
+  if (wp) { L.circle([wp.lat, wp.lng], { radius: wp.radius, color: '#1F5BFF', weight: 2, fillOpacity: .12 }).addTo(liveL); add(wp, L.marker([wp.lat, wp.lng], { icon: pin(useI('flame'), '#1F5BFF') }).bindPopup(esc(wp.name || 'Asosiy ish joyi'))); }
+  os.forEach(o => { L.circle([o.gps.lat, o.gps.lng], { radius: o.gps.radius, color: '#E8702A', weight: 1.5, fillOpacity: .08 }).addTo(liveL); add(o.gps, L.marker([o.gps.lat, o.gps.lng], { icon: pin(useI('hammer'), '#E8702A') }).bindPopup(esc(o.title))); });
+  ls.forEach(([w, g]) => add(g, L.marker([g.lat, g.lng], { icon: pin(esc(nameOf(w).slice(0, 2).toUpperCase()), '#0E1730') }).bindPopup(`${esc(nameOf(w))}<br>${dName(dkey(g.ts))}, ${hm(g.ts)}`)));
   if (first && b.length > 1) live.fitBounds(b, { padding: [40, 40], maxZoom: 16 });
 };
 async function openPicker(opt) {
@@ -716,7 +716,7 @@ function setPick(lat, lng, fly) {
   PK.g = { lat: +lat.toFixed(6), lng: +lng.toFixed(6) };
   if (!pickM) return;
   const r = +$('#pickerRadius').value;
-  if (!pickPin) { pickPin = L.marker([lat, lng], { draggable: true, icon: pin('<svg class="ic"><use href="#i-map-pin"/></svg>', '#1E2E4A') }).addTo(pickM); pickPin.on('drag', e => pickC.setLatLng(e.latlng)); pickPin.on('dragend', e => { const p = e.target.getLatLng(); setPick(p.lat, p.lng); }); pickC = L.circle([lat, lng], { radius: r, color: '#1E2E4A', weight: 2, fillOpacity: .12 }).addTo(pickM); }
+  if (!pickPin) { pickPin = L.marker([lat, lng], { draggable: true, icon: pin('<svg class="ic"><use href="#i-map-pin"/></svg>', '#1F5BFF') }).addTo(pickM); pickPin.on('drag', e => pickC.setLatLng(e.latlng)); pickPin.on('dragend', e => { const p = e.target.getLatLng(); setPick(p.lat, p.lng); }); pickC = L.circle([lat, lng], { radius: r, color: '#1F5BFF', weight: 2, fillOpacity: .12 }).addTo(pickM); }
   pickPin.setLatLng([lat, lng]); pickC.setLatLng([lat, lng]); if (fly) pickM.fitBounds(pickC.getBounds(), { padding: [14, 14], maxZoom: 18 });
 }
 $('#pickerRadius').addEventListener('input', e => { $('#radiusText').textContent = e.target.value + ' m'; if (pickC) { pickC.setRadius(+e.target.value); pickM.fitBounds(pickC.getBounds(), { padding: [14, 14], maxZoom: 18 }); } });
@@ -788,7 +788,7 @@ async function saveFile(name, body, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 9000);
 }
 function excel() {
-  const ym = V.kYm, dn = daysIn(ym), n = v => `<td style="mso-number-format:'\\#\\,\\#\\#0'">${Math.round(v)}</td>`, x = v => `<td>${v}</td>`, t = v => `<td style="mso-number-format:'\\@'">${esc(v)}</td>`, h = a => `<tr>${a.map(v => `<th style="background:#1E2E4A;color:#ffffff">${v}</th>`).join('')}</tr>`;
+  const ym = V.kYm, dn = daysIn(ym), n = v => `<td style="mso-number-format:'\\#\\,\\#\\#0'">${Math.round(v)}</td>`, x = v => `<td>${v}</td>`, t = v => `<td style="mso-number-format:'\\@'">${esc(v)}</td>`, h = a => `<tr>${a.map(v => `<th style="background:#1F5BFF;color:#ffffff">${v}</th>`).join('')}</tr>`;
   const ws = list(S.workers).map(w => ({ w, s: monthStats(w.id, ym) })).filter(q => !q.w.deleted || q.s.days.length || q.s.ops.length), C = list(S.cash).filter(c => c.date.startsWith(ym)).sort((a, b) => a.date.localeCompare(b.date));
   const tot = k => ws.reduce((s, q) => s + q.s[k], 0);
   saveFile(`SamRaf_${ym}.xls`, `\ufeff<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body>
@@ -874,7 +874,7 @@ VIEWS.kalendar = el => {
     cells += `<button data-act="wDay" data-d="${k}" class="${c ? (i.stavka >= 1 ? 'full' : 'came') : m ? 'miss' : ''} ${sun ? 'sun' : ''} ${k > t ? 'fut' : ''} ${k === t ? 'today' : ''} ${k === V.wDate ? 'sel' : ''}" aria-label="${dName(k)}">${n}<small>${c ? i.stavka : m ? '–' : ''}</small></button>`;
   }
   const d = V.wDate, i = dayInfo(d, id), R = list(S.reports).filter(r => r.from === id && dkey(r.ts) === d);
-  put(el, `<div class="card">${monthBar(ym, 'wMonth', `${workdays(ym)} ish kuni`)}<div class="cal" style="margin-top:12px">${calHead}${calPad(ym)}${cells}</div><div class="legend"><span><i style="background:#8FD0AC"></i>To‘liq kun</span><span><i style="background:#9FB2CF"></i>Yarim kun</span><span><i style="background:#EBA79E"></i>Kelmagan</span></div></div>
+  put(el, `<div class="card">${monthBar(ym, 'wMonth', `${workdays(ym)} ish kuni`)}<div class="cal" style="margin-top:12px">${calHead}${calPad(ym)}${cells}</div><div class="legend"><span><i style="background:#8FD0AC"></i>To‘liq kun</span><span><i style="background:#9DBBFF"></i>Yarim kun</span><span><i style="background:#EBA79E"></i>Kelmagan</span></div></div>
   <div class="card stats"><div class="stat"><b>${+st.stavka.toFixed(2)} kun</b><span>stavka</span></div><div class="stat"><b>${st.came}</b><span>kelgan kun</span></div><div class="stat"><b>${miss}</b><span>kelmagan kun</span></div><div class="stat"><b>${st.hours.toFixed(1)}</b><span>soat</span></div></div>
   <div class="card"><h3>${dFull(d)}</h3>${i.shifts.length || i.manual ? `<div class="kv"><span>Vaqt</span><span class="num">${shiftText(i) || 'qo‘lda'}</span></div><div class="kv"><span>Ishlagan</span><span>${hText(i.hours)}</span></div><div class="kv"><span>Stavka</span><span>${i.stavka} kun${i.manual ? ' (boshliq belgilagan)' : ''}</span></div>${i.missing ? '<p class="warn small">Ketgan vaqtingiz belgilanmagan. Boshliqqa ayting.</p>' : ''}` : `<p class="mut">${wday(d) === 0 ? 'Yakshanba, dam olish kuni' : d > t ? 'Bu kun hali kelmagan' : 'Bu kuni ishga kelish belgilanmagan'}</p>`}</div>${R.map(r => reportCard(r, true)).join('')}`);
 };
