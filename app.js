@@ -1,7 +1,7 @@
 'use strict';
 /* =====================================================================
    SamRaf Davomat — ilova mantig'i
-   1. Yordamchilar  2. Ma'lumotlar va Firebase  3. Hisob-kitob
+   1. Yordamchilar  2. Ma'lumotlar, himoya, Firebase  3. Hisob-kitob
    4. Media         5. Interfeys asosi          6. Boshliq/prorab oynalari
    7. Ishchi        8. Chat                     9. Amallar va formalar
    10. Dock, bildirishnoma, ishga tushirish
@@ -46,10 +46,12 @@ const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d;
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-/* ===================== 2. MA'LUMOTLAR VA FIREBASE ===================== */
-const DB_URL = 'https://samraf-davomat-3a653-default-rtdb.firebaseio.com/samrafData.json';
-const DB_ROOT = DB_URL.replace('/samrafData.json', '');
-const LS_STATE = 'samraf_davomat_state_v1', LS_OUT = 'samraf_davomat_outbox_v1', LS_SESS = 'samraf_davomat_session_v1', LS_LOCAL = 'samraf_davomat_local_v1';
+/* ===================== 2. MA'LUMOTLAR, HIMOYA VA FIREBASE ===================== */
+const PROJECT = 'samraf-davomat-3a653';
+const DB_ROOT = `https://${PROJECT}-default-rtdb.firebaseio.com`;
+const API_KEY = 'WEB_API_KALIT';           // Firebase "Web API Key". Bu parol emas: bazani pastdagi RULES himoya qiladi
+const AUTH = 'https://identitytoolkit.googleapis.com/v1/accounts:', MAIL = '@samraf.example.com';   // login ichkarida shu manzilga aylanadi, xat yuborilmaydi
+const LS_STATE = 'samraf_davomat_state_v2', LS_OUT = 'samraf_davomat_outbox_v2', LS_SESS = 'samraf_davomat_session_v2', LS_LOCAL = 'samraf_davomat_local_v1', LS_SETUP = 'samraf_davomat_setup';
 
 const defaults = () => ({
   meta: { schema: 2 },
@@ -58,12 +60,17 @@ const defaults = () => ({
   workers: { w1: { name: 'Jasur', login: 'jasur', pass: '111', position: 'Usta', salary: 3900000, createdAt: 0 } }
 });
 
-let S = lsGet(LS_STATE, null);
-let synced = !!(S && S.meta && S.meta.schema === 2);
-if (!synced) { const old = S; S = defaults(); if (old && (old.workers || old.orders)) { lsSet(LS_STATE + '_eski', old); try { S = fromLegacy(old); } catch { S = defaults(); } } }
-let outbox = lsGet(LS_OUT, []);            // internet yo'qligida kutib turadigan o'zgarishlar
-let local = lsGet(LS_LOCAL, {});
+/* Baza kim nimani ko'rishiga qarab bo'lingan (samrafData ichida):
+     roles/<uid>  kim ekanligi         pub/        hammaga
+     own/<ishchi> o'zi + prorab        priv/<ishchi> faqat o'zi (maoshi, avanslari, ishlari, boshliq bilan chati)
+     boss/        prorab va boshliq    money/      kassa (prorabga faqat ruxsat bo'lsa)    adm/ faqat boshliq
+   Boshliq hammasini ko'radi. R — bazadagi ko'rinish, S — ilova ishlatadigan ko'rinish. */
 let U = null;                              // kirgan foydalanuvchi {key, role, name}
+let R = {}, S = compose();
+let sess = lsGet(LS_SESS, null);           // {key, uid, it, rt, exp}
+let synced = false;
+let outbox = lsGet(LS_OUT, []);            // internet yo'qligida kutib turadigan o'zgarishlar: {k: kim, p: o'zgarish}
+let local = lsGet(LS_LOCAL, {});
 let syncState = 'busy', view = '';
 
 function setPath(obj, path, val) {
@@ -74,32 +81,180 @@ function setPath(obj, path, val) {
   const k = keys[keys.length - 1];
   if (val === null || val === undefined) delete o[k]; else o[k] = clone(val);
 }
-const applyPatch = p => { for (const k in p) setPath(S, k, p[k]); };
+const applyPatch = p => { for (const k in p) setPath(R, k, p[k]); };
+const overlay = () => outbox.forEach(e => { if (U && e.k === U.key) applyPatch(e.p); });
+
+const PAY = ['salary', 'salaryHistory', 'card'], NAME = ['name', 'position', 'deleted', 'startDate', 'createdAt'], OMONEY = ['total', 'payments'];
+const omit = (o, ks) => Object.fromEntries(Object.entries(o || {}).filter(e => !ks.includes(e[0])));
+const same = (a, b) => canon(a) === canon(b);
+const canon = v => v && typeof v === 'object' ? '{' + Object.keys(v).filter(k => v[k] !== null && v[k] !== undefined && canon(v[k]) !== '{}').sort().map(k => k + ':' + canon(v[k])).join() + '}' : JSON.stringify(v ?? null);
+
+/* bazadagi ko'rinish -> ilova ko'rinishi */
+function compose() {
+  const P = R.pub || {}, B = R.boss || {}, M = R.money || {}, O = R.own || {}, X = R.priv || {}, k = U ? U.key : '', adm = k === 'admin';
+  const N = { settings: P.settings || {}, workplace: P.workplace, tools: P.tools || {}, reports: P.reports || {}, materials: B.materials || {}, messages: { group: P.group || {} }, workers: {}, orders: {}, cash: {}, attendance: {}, plans: {}, locations: {}, requests: {}, notifications: {}, reads: {} };
+  for (const w in O) {
+    const o = O[w];
+    for (const d in o.att) (N.attendance[d] = N.attendance[d] || {})[w] = o.att[d];
+    for (const d in o.plans) (N.plans[d] = N.plans[d] || {})[w] = o.plans[d];
+    if (o.loc) N.locations[w] = o.loc;
+    Object.assign(N.requests, o.req);
+  }
+  if (!U) return N;
+  if (U.role === 'worker') {
+    const x = X[k] || {};
+    N.workers = { ...P.names }; if (N.workers[k]) N.workers[k] = { ...N.workers[k], ...x.pay };
+    N.orders = x.jobs || {}; N.cash = x.ops || {}; N.notifications = x.notes || {}; N.reads[k] = x.reads || {};
+    N.messages[pair(k, 'admin')] = x.dma || {}; N.messages[pair(k, 'prorab')] = (O[k] || {}).dmp || {};
+    return N;
+  }
+  const C = B.creds || {}, A = (R.adm || {}).creds || {};
+  for (const w in B.workers) { N.workers[w] = { ...B.workers[w], ...(M.pay || {})[w], login: (C[w] || {}).login || '', pass: (C[w] || {}).pass || '' }; N.messages[pair(k, w)] = (adm ? (X[w] || {}).dma : (O[w] || {}).dmp) || {}; }
+  for (const o in B.orders) N.orders[o] = { ...B.orders[o], ...(M.orders || {})[o] };
+  N.cash = M.cash || {}; N.notifications = B.notes || {}; N.reads[k] = (adm ? (R.adm || {}).reads : B.reads) || {};
+  N.messages[pair('admin', 'prorab')] = B.dm || {};
+  N.auth = { adminLogin: (A.admin || {}).login || '', adminPass: (A.admin || {}).pass || '', prorabLogin: (C.prorab || {}).login || '', prorabPass: (C.prorab || {}).pass || '' };
+  return N;
+}
+
+/* ilova ko'rinishidagi o'zgarish -> bazadagi joylari */
+const credPath = k => k === 'admin' ? 'adm/creds/admin' : 'boss/creds/' + k;
+const chatPath = c => { if (c === 'group') return 'pub/group'; const [a, b] = c.split('__'), w = [a, b].find(x => x !== 'admin' && x !== 'prorab'); return !w ? 'boss/dm' : a === 'admin' || b === 'admin' ? `priv/${w}/dma` : `own/${w}/dmp`; };
+function toDb(patch) {
+  const out = {}, jobs = new Set(), pay = canMoney();
+  const set = (p, v) => { if (v !== undefined) out[p] = v; };
+  for (const path in patch) {
+    const v = patch[path], [c, id, f, ...rest] = path.split('/'), tail = path.split('/').slice(2).map(x => '/' + x).join('');
+    if (c === 'settings' && !id) { for (const k in v) set('pub/settings/' + k, v[k]); }
+    else if (['settings', 'workplace', 'tools', 'reports'].includes(c)) set('pub/' + path, v);
+    else if (c === 'materials') set('boss/' + path, v);
+    else if (c === 'workers') {
+      const E = f ? { [f]: v } : v || {};
+      for (const k in E) {
+        if (k === 'login' || k === 'pass' || k === 'id') continue;
+        if (PAY.includes(k)) { if (pay) { set(`money/pay/${id}/${k}`, E[k]); set(`priv/${id}/pay/${k}`, E[k]); } continue; }
+        set(`boss/workers/${id}/${k}`, E[k]); if (NAME.includes(k)) set(`pub/names/${id}/${k}`, E[k]);
+      }
+    } else if (c === 'orders') {
+      jobs.add(id);
+      if (!f && v === null) { set('boss/orders/' + id, null); if (pay) set('money/orders/' + id, null); }
+      else if (!f) { for (const k in v) if (OMONEY.includes(k)) { if (pay) set(`money/orders/${id}/${k}`, v[k]); } else if (k !== 'id') set(`boss/orders/${id}/${k}`, v[k]); }
+      else if (OMONEY.includes(f)) { if (pay) set(`money/orders/${id}${tail}`, v); }
+      else set(`boss/orders/${id}${tail}`, v);
+    } else if (c === 'cash') {
+      const w = v ? v.workerId : ((S.cash || {})[id] || {}).workerId;
+      set('money/cash/' + id, v); if (w) set(`priv/${w}/ops/${id}`, v);
+    } else if (c === 'requests') { const w = (v && v.workerId) || ((S.requests || {})[id] || {}).workerId; if (w) set(`own/${w}/req/${id}${tail}`, v); }
+    else if (c === 'attendance') set(`own/${f}/att/${id}${rest.map(x => '/' + x).join('')}`, v);
+    else if (c === 'plans') set(`own/${f}/plans/${id}`, v);
+    else if (c === 'locations') set(`own/${id}/loc`, v);
+    else if (c === 'notifications') set(v.to === 'boss' ? 'boss/notes/' + id : `priv/${v.to}/notes/${id}`, v);
+    else if (c === 'reads') set((id === 'admin' ? 'adm/reads' : id === 'prorab' ? 'boss/reads' : `priv/${id}/reads`) + tail, v);
+    else if (c === 'messages') set(chatPath(id) + tail, v);
+  }
+  /* biriktirilgan har bir ishchida zakazning pulsiz nusxasi turadi: boshqa zakazlar va narxlar unga ko'rinmaydi */
+  jobs.forEach(id => {
+    const old = omit((S.orders || {})[id], [...OMONEY, 'id']), t = { x: clone(old) }, base = 'boss/orders/' + id;
+    for (const p in out) if (p === base || p.startsWith(base + '/')) setPath(t, 'x' + p.slice(base.length), out[p]);
+    const neu = t.x || {};
+    for (const w of new Set([...Object.keys(old.workers || {}), ...Object.keys(neu.workers || {})])) {
+      const job = `priv/${w}/jobs/${id}`;
+      if (!(neu.workers || {})[w]) out[job] = null;
+      else if (!(old.workers || {})[w]) out[job] = clone(neu);
+      else for (const k of new Set([...Object.keys(old), ...Object.keys(neu)])) if (!same(old[k], neu[k])) out[`${job}/${k}`] = neu[k] ?? null;
+    }
+  });
+  return out;
+}
 
 let saveT = 0;
 function saveLocal() {
   clearTimeout(saveT);
   saveT = setTimeout(() => {
-    if (lsSet(LS_STATE, S)) return;
-    const s = clone(S);                    // joy yetmasa: chatning faqat oxirgi xabarlari saqlanadi
-    for (const c in s.messages || {}) s.messages[c] = Object.fromEntries(list(s.messages[c]).sort((a, b) => b.ts - a.ts).slice(0, 40).map(m => [m.id, m]));
-    lsSet(LS_STATE, s);
+    if (!U || lsSet(LS_STATE, { k: U.key, r: R })) return;
+    const r = clone(R), last = o => Object.fromEntries(list(o).sort((a, b) => b.ts - a.ts).slice(0, 40).map(m => [m.id, m]));   // joy yetmasa: chatning faqat oxirgi xabarlari saqlanadi
+    chatNodes(r).forEach(([p, o]) => setPath(r, p, last(o)));
+    lsSet(LS_STATE, { k: U.key, r });
   }, 250);
 }
+const chatNodes = r => [['pub/group', (r.pub || {}).group], ['boss/dm', (r.boss || {}).dm], ...Object.keys(r.priv || {}).map(w => [`priv/${w}/dma`, r.priv[w].dma]), ...Object.keys(r.own || {}).map(w => [`own/${w}/dmp`, r.own[w].dmp])].filter(x => x[1]);
 
 /* Har bir o'zgarish faqat o'zi tegishli joyga yoziladi — ikki telefon bir-birining ma'lumotini o'chirib yubormaydi */
-function commit(patch) {
-  applyPatch(patch);
-  outbox.push(patch);
+const commit = patch => commitDb(toDb(patch));
+function commitDb(p) {
+  if (!U || !Object.keys(p).length) return Promise.resolve();
+  applyPatch(p); S = compose();
+  outbox.push({ k: U.key, p });
   lsSet(LS_OUT, outbox);
-  saveLocal(); render(); flush();
+  saveLocal(); render(); return flush();
 }
 
 async function http(url, opt = {}, ms = 12000) {
   const c = new AbortController(), t = setTimeout(() => c.abort(), ms);
   try { return await fetch(url, { cache: 'no-store', ...opt, signal: c.signal }); } finally { clearTimeout(t); }
 }
-const SYNC_ERR = { off: 'Internet yo‘q', denied: 'Firebase ruxsat bermadi: bazaning Rules bo‘limini tekshiring', nodb: 'Firebase bazasi topilmadi: manzil noto‘g‘ri yoki baza ochilmagan' };
+
+/* ---------- login: Firebase Authentication ---------- */
+const mail = c => ({ email: c.login + MAIL, password: c.pass, returnSecureToken: true });
+async function acc(method, body) {
+  let r, d; try { r = await http(AUTH + method + '?key=' + API_KEY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 15000); d = await r.json(); } catch { throw Object.assign(new Error('off'), { code: 'OFF' }); }
+  if (!r.ok) throw Object.assign(new Error('auth'), { code: String((d.error || {}).message || 'XATO').split(' ')[0] });
+  return d;
+}
+const AUTH_ERR = { OFF: 'Internet yo‘q. Ulanib, qayta bosing.', TOO_MANY_ATTEMPTS_TRY_LATER: 'Juda ko‘p urinildi. 5 daqiqadan keyin qayta kiring.', EMAIL_EXISTS: 'Bu login band, boshqasini yozing', WEAK_PASSWORD: 'Parol kamida 8 ta belgi bo‘lsin', CONFIGURATION_NOT_FOUND: 'Firebase’da Authentication yoqilmagan', OPERATION_NOT_ALLOWED: 'Firebase’da Email/Password yoqilmagan', PASSWORD_LOGIN_DISABLED: 'Firebase’da Email/Password yoqilmagan', DB: 'Bazaga yozilmadi. Qayta bosing.' };
+const authErr = e => AUTH_ERR[e.code] || (/API|key/i.test(e.code || '') ? 'Web API kalit noto‘g‘ri' : /PASSWORD|CREDENTIALS|EMAIL/.test(e.code || '') ? 'Login yoki parol noto‘g‘ri' : 'Bajarilmadi, qayta bosing');
+const mkSess = (key, a) => ({ key, uid: a.localId, it: a.idToken, rt: a.refreshToken, exp: Date.now() + a.expiresIn * 1000 });
+const saveSess = s => { sess = s; lsSet(LS_SESS, s); };
+const gen = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 90000000 + 10000000);
+const okLogin = l => /^[a-z0-9][a-z0-9._-]{1,29}$/.test(l);
+
+let tokP = null;
+function token(force) {                    // kirish kaliti har soatda o'zi yangilanadi
+  const s = sess; if (!s) return Promise.reject(Object.assign(new Error('auth'), { status: 401 }));
+  if (!force && s.exp - Date.now() > 3e5 && s.exp - Date.now() < 4e6) return Promise.resolve(s.it);
+  return tokP = tokP || (async () => {
+    try {
+      const r = await http('https://securetoken.googleapis.com/v1/token?key=' + API_KEY, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(s.rt) }), d = await r.json();
+      if (!r.ok) { if (sess === s && /TOKEN_EXPIRED|USER_DISABLED|USER_NOT_FOUND|INVALID_REFRESH_TOKEN/.test((d.error || {}).message || '')) kicked('Parolingiz o‘zgargan. Yangi parol bilan kiring.'); throw Object.assign(new Error('auth'), { status: r.status === 400 ? 401 : 0 }); }
+      if (sess === s) saveSess({ ...s, it: d.id_token, rt: d.refresh_token, exp: Date.now() + d.expires_in * 1000 });
+      return d.id_token;
+    } finally { tokP = null; }
+  })();
+}
+async function db(path, opt = {}, ms) {
+  const go1 = async f => http(`${DB_ROOT}/${path}.json?auth=${await token(f)}${opt.method ? '&print=silent' : ''}`, opt, ms);
+  const r = await go1(); if (r.status !== 401 && r.status !== 400) return r;
+  return sess && (sess.exp - Date.now() < 354e4 || /auth token/i.test(await r.clone().text())) ? go1(true) : r;   // rad javobi eskirgan kalitdan ham bo'lishi mumkin: yangilab, yana bir marta so'raladi
+}
+const bad = r => Object.assign(new Error('http'), { status: r.status });
+async function stillMine() {               // ishchi o'chirilgan bo'lsa bazada uning roli qolmaydi
+  if (!U || !sess) return false; const u = U, r = await db('samrafData/roles/' + sess.uid); if (!r.ok) throw bad(r);
+  if (U !== u) return false; if (await r.json() === u.key) return true;
+  kicked('Login yoki parolingiz o‘zgargan. Boshliqdan yangisini so‘rang.'); return false;
+}
+function kicked(text) { if (!U) return; logout(); const e = $('#loginError'); e.textContent = text; e.hidden = false; }
+
+/* Akkaunt ochish yoki o'zgartirish. Avval yangisi tayyor bo'ladi, eskisi keyin o'chiriladi */
+async function setAccount(old, neu, self) {
+  if (old && old.uid && old.login === neu.login) {
+    let a; try { a = await acc('signInWithPassword', mail(old)); } catch (e) { if (e.code === 'OFF' || self) throw e; }
+    if (a && old.pass === neu.pass) return a;
+    if (self) return { ...await acc('update', { idToken: a.idToken, password: neu.pass, returnSecureToken: true }), localId: a.localId };
+    if (a) await acc('delete', { idToken: a.idToken });   // akkaunt yangidan ochiladi: eski parol bilan kirib turgan telefon darhol uziladi
+  }
+  try { return await acc('signUp', mail(neu)); } catch (e) { if (e.code !== 'EMAIL_EXISTS') throw e; try { return await acc('signInWithPassword', mail(neu)); } catch (x) { throw x.code === 'OFF' ? x : e; } }
+}
+async function dropAccount(c) { try { const a = await acc('signInWithPassword', mail(c)); await acc('delete', { idToken: a.idToken }); } catch { /* akkaunt qolsa ham roli yo'q: hech narsa ko'ra olmaydi */ } }
+async function saveCreds(key, neu, extra = {}) {
+  const old = ((key === 'admin' ? (R.adm || {}).creds : (R.boss || {}).creds) || {})[key], a = await setAccount(old, neu, key === U.key), moved = old && old.uid && old.uid !== a.localId;
+  if (key === U.key) { if (moved) closeStream(); else saveSess(mkSess(key, a)); }
+  await commitDb({ ...extra, [credPath(key)]: { login: neu.login, pass: neu.pass, uid: a.localId }, ['roles/' + a.localId]: key, ...(moved ? { ['roles/' + old.uid]: null } : {}) });
+  if (outbox.length) { if (!streams.size) openStream(); return; }   // internet uzildi: o'zi keyin yetib boradi
+  if (moved) { if (U && key === U.key) { saveSess(mkSess(key, a)); openStream(); } if (old.login !== neu.login) dropAccount(old); }
+}
+
+/* ---------- yozish va o'qish ---------- */
+const SYNC_ERR = { off: 'Internet yo‘q', denied: 'Bazaga ruxsat berilmadi', nodb: 'Firebase bazasi topilmadi' };
 const errState = e => e.status === 401 || e.status === 403 ? 'denied' : e.status === 404 || e.status === 423 ? 'nodb' : 'off';
 function setSync(s) {
   if ((s === 'denied' || s === 'nodb') && syncState !== s) toast(SYNC_ERR[s], 'err');
@@ -107,100 +262,168 @@ function setSync(s) {
   const d = $('#syncDot'), T = { on: 'Ulangan', busy: 'Yangilanmoqda', ...SYNC_ERR };
   d.className = 'sync ' + (s === 'denied' || s === 'nodb' ? 'off' : s); d.title = T[s]; d.setAttribute('aria-label', T[s]);
 }
-let flushing = false, retryT = 0;
-async function flush() {
-  if (flushing || !outbox.length) return;
-  flushing = true; clearTimeout(retryT); setSync('busy');
+let flushP = null, retryT = 0;
+const flush = () => flushP = flushP || doFlush().finally(() => { flushP = null; });
+async function doFlush() {
+  if (!U || !outbox.length) return;
+  clearTimeout(retryT); setSync('busy'); let redo = false;
   try {
-    while (outbox.length) {
-      const r = await http(DB_URL + '?print=silent', { method: 'PATCH', body: JSON.stringify(outbox[0]) }, 20000);
-      if (r.ok || r.status === 400) {
-        if (!r.ok) toast('Bitta o‘zgarish saqlanmadi', 'err');
-        outbox.shift(); lsSet(LS_OUT, outbox);
-      } else throw Object.assign(new Error('http'), { status: r.status });
+    while (U && outbox.length) {
+      const e = outbox[0], done = () => { if (outbox[0] === e) { outbox.shift(); lsSet(LS_OUT, outbox); } };
+      if (e.k !== U.key) { done(); continue; }
+      const r = await db('samrafData', { method: 'PATCH', body: JSON.stringify(e.p) }, 20000);
+      if (r.ok) { done(); continue; }
+      if (r.status !== 400 && r.status !== 401) throw bad(r);
+      if (r.status === 401 && !await stillMine()) return;
+      done(); redo = true; toast('Bitta o‘zgarish saqlanmadi: ruxsat yo‘q', 'err');
     }
-    setSync('on');
+    setSync('on'); if (redo) reload();
   } catch (e) {
-    setSync(errState(e));
+    if (!U) return; setSync(errState(e));
     retryT = setTimeout(flush, 6000);
   }
-  flushing = false;
 }
 
-async function acceptRemote(data) {
-  if (data === null) {                     // baza bo'sh: birinchi ishga tushirish
-    await http(DB_URL + '?print=silent', { method: 'PUT', body: JSON.stringify(S) }, 20000);
-  } else if (!data.meta || data.meta.schema !== 2) {   // eski ilova formati: nusxa olib, o'giramiz
-    const b = await http(`${DB_ROOT}/samrafBackup/b${Date.now()}.json?print=silent`, { method: 'PUT', body: JSON.stringify(data) }, 60000);
-    if (!b.ok) throw Object.assign(new Error('backup'), { status: b.status });
-    S = fromLegacy(data);
-    await http(DB_URL + '?print=silent', { method: 'PUT', body: JSON.stringify(S) }, 60000);
-  } else S = data;
-  synced = true;
-  outbox.forEach(applyPatch);
-  afterRemote();
-}
-async function pullStateFromFirebase(silent = true, force = false) {
-  if (!force && outbox.length) await flush();
+const roots = () => !U ? [] : U.role === 'admin' ? [''] : U.role === 'prorab' ? ['pub', 'own', 'boss', ...(cfg('prorabKassa') ? ['money'] : [])] : ['pub', 'own/' + U.key, 'priv/' + U.key];
+const TOP = ['roles', 'pub', 'own', 'priv', 'money', 'boss', 'adm'];
+const setRoot = (p, d) => { if (p) setPath(R, p, d); else R = Object.fromEntries(TOP.filter(k => d && d[k]).map(k => [k, d[k]])); };
+async function pullStateFromFirebase(silent = true) {
+  const u = U; if (!u) return false;
+  if (outbox.length) await flush();
   setSync('busy');
   try {
-    const r = await http(DB_URL + '?t=' + Date.now());
-    if (!r.ok) throw Object.assign(new Error('http'), { status: r.status });
-    await acceptRemote(await r.json());
-    setSync('on');
-    if (outbox.length) flush();
-    if (!silent && !force) toast('Ma’lumotlar yangilandi');
+    const A = await Promise.all(roots().map(async p => { const r = await db('samrafData' + (p && '/' + p), {}, 30000); if (r.status === 401 && p === 'money') return [p, null]; if (!r.ok) throw bad(r); return [p, await r.json()]; }));
+    if (U !== u) return false;
+    A.forEach(([p, d]) => setRoot(p, d)); synced = true;
+    setSync(outbox.length ? 'busy' : 'on'); afterRemote();
+    if (!silent) toast('Ma’lumotlar yangilandi');
     return true;
   } catch (e) {
-    setSync(errState(e));
+    if (U === u) { if (e.status === 401) { try { if (!await stillMine()) return false; } catch { /* internet yo'q */ } } setSync(errState(e)); }
     return false;
   }
 }
 function afterRemote() {
-  saveLocal();
+  overlay(); S = compose(); saveLocal();
   if (U) {
-    if (U.role === 'worker' && !activeWorker(U.key)) { logout(); toast('Bu login o‘chirilgan', 'err'); return; }
+    if (U.role === 'worker' && synced && !activeWorker(U.key)) return kicked('Bu login o‘chirilgan');
     U.name = nameOf(U.key);
+    if (U.role === 'prorab' && synced) { if (!cfg('prorabKassa') && R.money) { delete R.money; S = compose(); } if (streams.size && roots().join() !== [...streams.keys()].join()) reload(); }
     incoming();
   }
   render();
 }
 
-/* Jonli ulanish (Server-Sent Events) */
-let es = null, esLast = 0;
-function openStream() {
-  closeStream();
-  if (!U || !window.EventSource) return;
-  es = new EventSource(DB_URL);
-  esLast = Date.now();
-  const on = kind => async ev => {
-    esLast = Date.now();
-    let m; try { m = JSON.parse(ev.data); } catch { return; }
-    if (!m) return;
-    if (kind === 'put' && m.path === '/') { try { await acceptRemote(m.data); setSync(outbox.length ? 'busy' : 'on'); } catch { setSync('off'); } return; }
-    if (kind === 'put') setPath(S, m.path, m.data); else for (const k in m.data) setPath(S, m.path + '/' + k, m.data[k]);
-    outbox.forEach(applyPatch);
-    if (!outbox.length) setSync('on');
-    afterRemote();
-  };
-  es.addEventListener('put', on('put'));
-  es.addEventListener('patch', on('patch'));
-  es.addEventListener('keep-alive', () => { esLast = Date.now(); });
-  es.addEventListener('cancel', () => { setSync('denied'); closeStream(); });
-  es.onerror = () => { if (!navigator.onLine) setSync('off'); else if (es && es.readyState === 2) pullStateFromFirebase(true); };
+/* Jonli ulanish (Server-Sent Events): har kim faqat o'ziga ochiq qismlarni tinglaydi */
+const streams = new Map(); let sGen = 0, wait = 1500, againT = 0;
+async function openStream() {
+  closeStream(); if (!U || !window.EventSource) return;
+  const g = sGen; let t; try { t = await token(); } catch { return; }
+  if (g !== sGen || !U) return;
+  roots().forEach(p => {
+    const e = new EventSource(`${DB_ROOT}/samrafData${p && '/' + p}.json?auth=${t}`), st = { e, last: Date.now(), ok: false }; streams.set(p, st);
+    const on = kind => ev => {
+      if (streams.get(p) !== st) return; st.last = Date.now(); let m; try { m = JSON.parse(ev.data); } catch { return; } if (!m) return;
+      const at0 = m.path === '/' ? '' : m.path;
+      if (kind === 'put' && !at0) { setRoot(p, m.data); st.ok = true; wait = 1500; if ([...streams.values()].every(x => x.ok)) synced = true; }
+      else if (kind === 'put') setPath(R, p + at0, m.data); else for (const k in m.data) setPath(R, `${p}${at0}/${k}`, m.data[k]);
+      if (!outbox.length) setSync('on');
+      afterRemote();
+    };
+    e.addEventListener('put', on('put')); e.addEventListener('patch', on('patch'));
+    e.addEventListener('keep-alive', () => { st.last = Date.now(); });
+    e.addEventListener('cancel', () => { if (streams.get(p) === st) again(true); });
+    e.addEventListener('auth_revoked', () => { if (streams.get(p) === st) { if (sess) sess.exp = 0; openStream(); } });
+    e.onerror = () => { if (streams.get(p) !== st) return; if (!navigator.onLine) setSync('off'); else if (e.readyState === 2) again(); };
+  });
 }
-function closeStream() { if (es) { es.close(); es = null; } }
+function closeStream() { sGen++; streams.forEach(s => s.e.close()); streams.clear(); }
+function again(now0) {                     // ulanish uzildi: rolni tekshirib, qayta ulanadi
+  closeStream(); clearTimeout(againT); const ms = now0 ? 0 : wait; wait = Math.min(20000, wait * 2);
+  againT = setTimeout(async () => { try { if (await stillMine()) openStream(); } catch { if (U) setSync('off'); } }, ms);
+}
+const dead = () => !streams.size || [...streams.values()].some(s => s.e.readyState === 2 || Date.now() - s.last > 75000);
+let relP = null;
+const reload = () => relP = relP || (async () => { closeStream(); const ok = await pullStateFromFirebase(true); if (U) await openStream(); return ok; })().finally(() => { relP = null; });
 function reconnect() {
   if (!U || document.hidden) return;
-  if (!es || es.readyState === 2 || Date.now() - esLast > 75000) { openStream(); pullStateFromFirebase(true); }
-  else if (outbox.length) flush();
+  if (dead()) reload(); else if (outbox.length) flush();
 }
 async function syncClock() {
   try {
-    const a = Date.now(), r = await http(`${DB_ROOT}/samrafMedia/_clock.json`, { method: 'PUT', body: '{".sv":"timestamp"}' }, 8000), b = Date.now();
-    const t = await r.json();
+    const a = Date.now(), r = await db('samrafMedia/_clock', { method: 'PUT', body: '{".sv":"timestamp"}' }, 8000); if (!r.ok) return;
+    const b = Date.now(), t = await (await db('samrafMedia/_clock')).json();
     if (typeof t === 'number') { const o = t - (a + b) / 2; clockOffset = Math.abs(o) > 5000 ? o : 0; }
   } catch { /* server vaqti olinmasa telefon soati ishlatiladi */ }
+}
+
+/* ---------- baza qoidalari: Firebase -> Realtime Database -> Rules ---------- */
+const RULES = (() => {
+  const D = "root.child('samrafData", r = `${D}/roles/' + auth.uid).val()`, is = k => `auth != null && ${r} === ${k}`, any = `auth != null && ${D}/roles/' + auth.uid).exists()`;
+  const adm = is("'admin'"), pr = is("'prorab'"), me = is('$w'), kassa = `${pr} && ${D}/pub/settings/prorabKassa').val() !== false`;
+  const mine = `(!data.exists() && newData.child('from').val() === ${r} || data.child('from').val() === ${r} && !newData.exists())`;   // o'z nomidan yozadi, faqat o'zinikini o'chiradi
+  const job = `auth != null && ${D}/boss/orders/' + $o + '/workers/' + ${r}).exists() && (newData.val() === 'progress' || newData.val() === 'ready')`;
+  const W = x => ({ '.write': x });
+  return { rules: {
+    samrafData: {
+      '.read': adm, '.write': adm,
+      roles: { $uid: { '.read': 'auth != null && auth.uid === $uid', '.write': `${pr} && data.val() !== 'admin' && newData.val() !== 'admin'` } },
+      pub: { '.read': any, workplace: W(pr), names: W(pr), tools: W(pr), reports: { $id: W(`${any} && (${r} === 'prorab' || ${mine})`) }, group: { $m: W(`${any} && ${mine}`) } },
+      own: { '.read': pr, $w: {
+        '.read': me,
+        att: { '.write': pr, $d: { shifts: { $s: {
+          '.write': `${me} && !data.exists() && newData.child('in').isNumber() && newData.child('in').val() <= now + 300000 && newData.child('in').val() >= now - 172800000 && !newData.child('out').exists() && !newData.child('manual').exists()`,
+          out: W(`${me} && !data.exists() && newData.isNumber() && newData.val() >= data.parent().child('in').val() && newData.val() <= now + 300000`), far: W(`${me} && !data.exists() && newData.isNumber()`) } } } },
+        plans: { '.write': pr, $d: W(me) }, loc: W(me), dmp: { $m: W(`auth != null && (${r} === $w || ${r} === 'prorab') && ${mine}`) },
+        req: { '.write': pr, $q: W(`${me} && !data.exists() && newData.child('status').val() === 'pending' && newData.child('workerId').val() === $w`) } } },
+      priv: { $w: {
+        '.read': me, reads: W(me), dma: { $m: W(`${me} && ${mine}`) }, pay: W(kassa), ops: W(kassa),
+        notes: { $n: W(`${pr} && !data.exists() && newData.child('from').val() === 'prorab'`) }, jobs: { $o: { '.write': pr, status: W(job) } } } },
+      money: { '.read': kassa, '.write': kassa },
+      boss: { '.read': pr, workers: W(pr), materials: W(pr), reads: W(pr), creds: W(pr), orders: { '.write': pr, $o: { status: W(job) } }, dm: { $m: W(`${pr} && ${mine}`) }, notes: { $n: W(`${any} && !data.exists() && newData.child('from').val() === ${r}`) } }
+    },
+    samrafMedia: { _clock: { '.read': any, '.write': any }, $id: {
+      '.read': any, '.write': `${any} && !newData.exists() && (${r} === 'admin' || ${r} === 'prorab' || data.child('info/by').val() === ${r})`,
+      chunks: W(`${any} && !root.child('samrafMedia/' + $id + '/info').exists()`), info: W(`${any} && !data.exists() && newData.child('by').val() === ${r}`) } },
+    samrafBackup: { '.read': adm, '.write': adm }
+  } };
+})();
+
+/* ---------- himoyani birinchi marta yoqish (faqat boshliq) ---------- */
+const openGet = async p => { const r = await http(`${DB_ROOT}/${p}.json`, {}, 60000); if (r.status === 401 || r.status === 403) return undefined; if (!r.ok) throw bad(r); return r.json(); };   // kirmasdan o'qib ko'rish
+const needSetup = async () => await openGet('samrafData/roles') === null;
+const oldForm = raw => { const O = !raw ? defaults() : raw.meta && raw.meta.schema === 2 ? raw : fromLegacy(raw); O.auth = { ...defaults().auth, ...O.auth }; return O; };
+async function runSetup(adminPass, prorabPass, prog) {
+  const raw = await openGet('samrafData'), O = oldForm(raw), was = lsGet(LS_SETUP, {}), C = {}, taken = new Set();
+  if (raw) { const b = await http(`${DB_ROOT}/samrafBackup/b${Date.now()}.json?print=silent`, { method: 'PUT', body: JSON.stringify(raw) }, 60000); if (!b.ok) throw Object.assign(new Error('db'), { code: 'DB' }); }
+  const login = (l, d) => { let b = String(l || '').trim().toLowerCase(), n = 2; if (!okLogin(b)) b = ruxLat(b); if (b.length < 2) b = ruxLat(String(d).split(' ')[0]); if (b.length < 2) b = 'ishchi'; let x = b; while (taken.has(x)) x = b + n++; taken.add(x); return x; };
+  C.admin = { login: login(O.auth.adminLogin, 'admin'), pass: adminPass }; C.prorab = { login: login(O.auth.prorabLogin, 'prorab'), pass: prorabPass };
+  list(O.workers).filter(w => !w.deleted).forEach(w => { C[w.id] = { login: login(w.login, w.name || ''), pass: (was[w.id] || {}).pass || gen() }; });
+  const ks = Object.keys(C); let a0;
+  for (const k of ks) { const a = await setAccount(was[k], C[k]); C[k].uid = a.localId; was[k] = C[k]; lsSet(LS_SETUP, was); if (k === 'admin') a0 = a; prog(ks.indexOf(k) + 1, ks.length); }
+  U = { key: 'admin', role: 'admin', name: 'Boshliq' }; R = {}; S = compose();
+  const p = { settings: { ...defaults().settings, ...O.settings } };
+  if (O.workplace) p.workplace = O.workplace;
+  ['workers', 'orders', 'cash', 'requests', 'tools', 'materials', 'reports', 'locations', 'notifications'].forEach(c => { for (const id in O[c]) p[`${c}/${id}`] = O[c][id]; });
+  ['attendance', 'plans', 'messages', 'reads'].forEach(c => { for (const a in O[c]) for (const b in O[c][a]) p[`${c}/${a}/${b}`] = O[c][a][b]; });
+  const d = toDb(p); for (const k in C) { d[credPath(k)] = C[k]; d['roles/' + C[k].uid] = k; }
+  const r = await http(`${DB_ROOT}/samrafData.json?print=silent`, { method: 'PATCH', body: JSON.stringify(d) }, 60000);
+  if (!r.ok) { U = null; throw Object.assign(new Error('db'), { code: 'DB' }); }
+  saveSess(mkSess('admin', a0)); localStorage.removeItem(LS_SETUP); applyPatch(d); S = compose(); synced = true;
+}
+let shield = '';                           // '' tekshirilmagan, 'open' baza ochiq, 'ok' himoyalangan
+async function checkShield() {
+  if (!U || U.role !== 'admin') return;
+  try {
+    const A = await Promise.all(['samrafData/meta', 'samrafData/roles', 'samrafMedia/x', 'samrafBackup/x'].map(openGet)); shield = A.every(x => x === undefined) ? 'ok' : 'open';
+    if (shield === 'ok') {                 // himoya ishladi: ochiq turgan eski nusxa va eski parollar o'chiriladi
+      const r = await db('samrafData/auth'); if (r.ok && await r.json()) {
+        const all = await (await db('samrafData', {}, 60000)).json(), old = omit(all, TOP), b = await db('samrafBackup/b' + Date.now(), { method: 'PUT', body: JSON.stringify(old) }, 60000);
+        if (b.ok) await db('samrafData', { method: 'PATCH', body: JSON.stringify(Object.fromEntries(Object.keys(old).map(k => [k, null]))) }, 30000);
+      }
+    }
+  } catch { return false; }
+  shieldBanner(); render(); return true;
 }
 
 /* ---------- eski ilovalar formatini o'girish ---------- */
@@ -357,13 +580,13 @@ async function uploadMedia(blob, meta, prog) {
   for (let i = 0; i < n; i++) {
     let ok = false;
     for (let t = 0; t < 3 && !ok; t++) {
-      try { ok = (await http(`${DB_ROOT}/samrafMedia/${id}/chunks/c${i}.json?print=silent`, { method: 'PUT', body: JSON.stringify(b64.slice(i * size, (i + 1) * size)) }, 120000)).ok; } catch { /* qayta uriniladi */ }
+      try { ok = (await db(`samrafMedia/${id}/chunks/c${i}`, { method: 'PUT', body: JSON.stringify(b64.slice(i * size, (i + 1) * size)) }, 120000)).ok; } catch { /* qayta uriniladi */ }
       if (!ok) await sleep(900);
     }
     if (!ok) throw new Error('upload');
     prog((i + 1) / (n + 0.2));
   }
-  const r = await http(`${DB_ROOT}/samrafMedia/${id}/info.json?print=silent`, { method: 'PUT', body: JSON.stringify({ type: blob.type || meta.type, n, ts: now(), thumb: meta.thumb || null }) }, 30000);
+  const r = await db(`samrafMedia/${id}/info`, { method: 'PUT', body: JSON.stringify({ type: blob.type || meta.type, n, ts: now(), thumb: meta.thumb || null, by: U.key }) }, 30000);
   if (!r.ok) throw new Error('upload');
   prog(1);
   idbDo('readwrite', s => s.put(blob, id));
@@ -373,7 +596,7 @@ async function mediaUrl(id) {
   if (urls.has(id)) return urls.get(id);
   let blob = await idbDo('readonly', s => s.get(id));
   if (!blob) {
-    const r = await http(`${DB_ROOT}/samrafMedia/${id}.json`, {}, 180000), d = await r.json();
+    const r = await db(`samrafMedia/${id}`, {}, 180000), d = await r.json();
     if (!d || !d.chunks) throw new Error('yo‘q');
     const parts = Array.from({ length: d.info.n }, (_, i) => { const s = atob(d.chunks['c' + i]), u = new Uint8Array(s.length); for (let j = 0; j < s.length; j++) u[j] = s.charCodeAt(j); return u; });
     blob = new Blob(parts, { type: d.info.type });
@@ -388,7 +611,7 @@ async function fillMedia(el) {
   try {
     let src;
     if (kind === 'image') src = await mediaUrl(id);
-    else { if (!thumbs.has(id)) thumbs.set(id, await (await http(`${DB_ROOT}/samrafMedia/${id}/info/thumb.json`)).json()); src = thumbs.get(id); }
+    else { if (!thumbs.has(id)) thumbs.set(id, await (await db(`samrafMedia/${id}/info/thumb`)).json()); src = thumbs.get(id); }
     if (src && /^(blob:|data:image\/)/.test(src)) { const im = new Image(); im.src = src; im.alt = kind === 'image' ? 'Yuborilgan rasm' : ''; el.prepend(im); }
   } catch { el.insertAdjacentHTML('beforeend', '<p class="small mut" style="padding:16px">Media ochilmadi</p>'); }
 }
@@ -782,11 +1005,11 @@ VIEWS.ombor = el => {
   put(el, `<button class="btn hot big" data-act="newMaterial">${ic('plus')}<span>Material qo‘shish</span></button>${M.length ? `<div class="card">${M.map(m => { const low = m.min > 0 && m.qty <= m.min; return `<div class="li"><button class="grow" style="text-align:left" data-act="editMaterial" data-id="${m.id}"><div class="t break">${esc(m.name)}</div><div class="small ${low ? 'warn' : 'mut'}">${low ? 'Kam qoldi, olish kerak' : 'Bosib tahrirlang'}</div></button><div class="step"><button class="ibtn" data-act="stock" data-id="${m.id}" data-n="-1" aria-label="Kamaytirish">${ic('minus')}</button><b>${+(+m.qty).toFixed(2)}<small>${esc(m.unit)}</small></b><button class="ibtn" data-act="stock" data-id="${m.id}" data-n="1" aria-label="Ko‘paytirish">${ic('plus')}</button></div></div>`; }).join('')}</div>` : empty('package', 'Ombor bo‘sh', 'Profil, list, elektrod kabi materiallarni qo‘shing.')}`);
 };
 VIEWS.ishchilar = el => {
-  put(el, `<button class="btn hot big" data-act="newWorker">${ic('plus')}<span>Yangi ishchi</span></button>${workersOn().map(w => `<div class="card"><div class="row">${ava(w.id)}<div class="grow"><b class="ellip" style="display:block">${esc(w.name)}</b><div class="mut small">${esc(w.position || 'Ishchi')}</div></div>${w.phone ? `<a class="ibtn" href="tel:${esc(w.phone.replace(/[^\d+]/g, ''))}" aria-label="Qo‘ng‘iroq">${ic('phone')}</a>` : ''}</div><div style="margin-top:8px"><div class="kv"><span>Login / parol</span><span class="break">${esc(w.login)} / ${esc(w.pass)}</span></div>${canMoney() ? `<div class="kv"><span>Oylik</span><span>${som(salaryAt(w, today()))}</span></div><div class="kv"><span>1 kun (shu oyda)</span><span>${som(rateAt(w, today()))}</span></div>` : ''}${w.card ? `<div class="kv"><span>Karta</span><span class="num">${esc(w.card)}</span></div>` : ''}</div><div class="row" style="margin-top:10px"><button class="btn grow" data-act="editWorker" data-id="${w.id}">${ic('pencil')}<span>Tahrirlash</span></button><button class="ibtn" data-act="showCreds" data-id="${w.id}" aria-label="Loginni yuborish">${ic('share-2')}</button><button class="ibtn" data-act="delWorker" data-id="${w.id}" aria-label="Ishchini o‘chirish">${ic('trash-2')}</button></div></div>`).join('') || empty('users', 'Ishchi yo‘q', 'Ishchi qo‘shing, login va paroli tayyor bo‘ladi.')}`);
+  put(el, `<button class="btn hot big" data-act="newWorker">${ic('plus')}<span>Yangi ishchi</span></button>${workersOn().map(w => `<div class="card"><div class="row">${ava(w.id)}<div class="grow"><b class="ellip" style="display:block">${esc(w.name)}</b><div class="mut small">${esc(w.position || 'Ishchi')}</div></div>${w.phone ? `<a class="ibtn" href="tel:${esc(w.phone.replace(/[^\d+]/g, ''))}" aria-label="Qo‘ng‘iroq">${ic('phone')}</a>` : ''}</div><div style="margin-top:8px"><div class="kv"><span>Login / parol</span><span class="break">${w.login ? `${esc(w.login)} / ${esc(w.pass)}` : '<span class="warn">Berilmagan, “Tahrirlash”ni bosing</span>'}</span></div>${canMoney() ? `<div class="kv"><span>Oylik</span><span>${som(salaryAt(w, today()))}</span></div><div class="kv"><span>1 kun (shu oyda)</span><span>${som(rateAt(w, today()))}</span></div>` : ''}${w.card ? `<div class="kv"><span>Karta</span><span class="num">${esc(w.card)}</span></div>` : ''}</div><div class="row" style="margin-top:10px"><button class="btn grow" data-act="editWorker" data-id="${w.id}">${ic('pencil')}<span>Tahrirlash</span></button><button class="ibtn" data-act="showCreds" data-id="${w.id}" aria-label="Loginni yuborish">${ic('share-2')}</button><button class="ibtn" data-act="delWorker" data-id="${w.id}" aria-label="Ishchini o‘chirish">${ic('trash-2')}</button></div></div>`).join('') || empty('users', 'Ishchi yo‘q', 'Ishchi qo‘shing, login va paroli tayyor bo‘ladi.')}`);
 };
 
 function fillSettings() {
-  const f = $('#authForm'), a = { ...defaults().auth, ...S.auth }, adm = U.role === 'admin';
+  const f = $('#authForm'), a = S.auth || {}, adm = U.role === 'admin';
   for (const k in a) if (f[k]) f[k].value = a[k];
   $('#authAdminBlock').hidden = !adm; $('#rulesCard').hidden = !adm; $('.form-err', f).hidden = true;
   $$('[data-set]').forEach(i => { i.checked = !!cfg(i.dataset.set); });
@@ -795,7 +1018,17 @@ const deviceHtml = () => {
   const np = 'Notification' in window ? Notification.permission : 'none', inst = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   return `<div class="card stack"><h3>Shu telefon</h3>${np === 'granted' ? '<p class="ok">Bildirishnomalar yoqilgan</p>' : np === 'denied' ? '<p class="warn">Bildirishnomalar telefon sozlamasida taqiqlangan</p>' : np === 'default' ? `<button class="btn" data-act="askNotif">${ic('bell')}<span>Bildirishnomalarni yoqish</span></button>` : ''}${inst ? '' : `<button class="btn" data-act="install">${ic('smartphone')}<span>Telefonga o‘rnatish</span></button>`}<button class="btn" data-act="refresh">${ic('refresh-cw')}<span>Ma’lumotni yangilash</span></button></div>`;
 };
-VIEWS.sozlama = () => put($('#deviceCard'), `<div class="stack">${deviceHtml()}<div class="card stack"><h3>Ma’lumotlar</h3><p class="${syncState === 'on' ? 'ok' : syncState === 'busy' ? 'mut' : 'warn'}">${syncState === 'on' ? 'Hamma telefonlar bilan ulangan' : syncState === 'busy' ? 'Yangilanmoqda' : SYNC_ERR[syncState]}</p><button class="btn" data-act="backup">${ic('database')}<span>Zaxira nusxani yuklab olish</span></button>${U.role === 'admin' ? `<button class="btn" data-act="cleanMedia">${ic('trash-2')}<span>30 kundan eski media fayllarni tozalash</span></button>` : ''}${U.role === 'admin' && localStorage.getItem('sr_workers_v4') ? `<button class="btn" data-act="importOld">${ic('download')}<span>Eski ilovadagi ma’lumotni ko‘chirish</span></button>` : ''}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button></div>`);
+const shieldHtml = () => shield === 'ok'
+  ? `<div class="empty">${ic('lock-keyhole')}<b>Himoya yoqilgan</b>Baza begonalarga yopiq.</div><div class="card"><p>Ishchilarga yangi login va parolni yuboring: Menyu, Ishchilar.</p></div><button class="btn hot big" data-act="noteGo" data-v="ishchilar">${ic('users')}<span>Ishchilarga o‘tish</span></button>`
+  : `<div class="card"><h3>1. Qoidalarni nusxalang</h3><button class="btn hot big" data-act="copyRules">${ic('clipboard-list')}<span>Nusxalash</span></button></div>
+  <div class="card stack"><h3>2. Firebase’ga qo‘ying</h3><p>Rules bo‘limidagi eski yozuvni to‘liq o‘chiring, nusxani qo‘ying va <b>Publish</b> tugmasini bosing.</p><a class="btn" target="_blank" rel="noopener" href="https://console.firebase.google.com/project/${PROJECT}/database/${PROJECT}-default-rtdb/rules">${ic('database')}<span>Rules bo‘limini ochish</span></a></div>
+  <div class="card stack"><h3>3. Tekshiring</h3><p>Ilova bazaga begona bo‘lib kirib ko‘radi.</p><button class="btn" data-act="checkShield">${ic('lock-keyhole')}<span>Tekshirish</span></button></div>`;
+function shieldBanner() {
+  const b = $('#banner'); if (!U || U.role !== 'admin') return; b.hidden = shield !== 'open';
+  if (shield === 'open') b.innerHTML = `<p>Baza hali ochiq: himoyaning oxirgi qadami qoldi.</p><button class="btn hot" data-act="shield">Davom etish</button>`;
+}
+const shieldCard = () => U.role !== 'admin' ? '' : `<div class="card stack"><h3>Baza himoyasi</h3><p class="${shield === 'ok' ? 'ok' : shield ? 'warn' : 'mut'}">${shield === 'ok' ? 'Yoqilgan, begonalar kira olmaydi' : shield ? 'Baza hali ochiq' : 'Tekshirilmagan'}</p>${shield === 'ok' ? '' : `<button class="btn" data-act="shield">${ic('lock-keyhole')}<span>Himoyani yoqish</span></button>`}</div>`;
+VIEWS.sozlama = () => put($('#deviceCard'), `<div class="stack">${shieldCard()}${deviceHtml()}<div class="card stack"><h3>Ma’lumotlar</h3><p class="${syncState === 'on' ? 'ok' : syncState === 'busy' ? 'mut' : 'warn'}">${syncState === 'on' ? 'Hamma telefonlar bilan ulangan' : syncState === 'busy' ? 'Yangilanmoqda' : SYNC_ERR[syncState]}</p><button class="btn" data-act="backup">${ic('database')}<span>Zaxira nusxani yuklab olish</span></button>${U.role === 'admin' ? `<button class="btn" data-act="cleanMedia">${ic('trash-2')}<span>30 kundan eski media fayllarni tozalash</span></button>` : ''}${U.role === 'admin' && localStorage.getItem('sr_workers_v4') ? `<button class="btn" data-act="importOld">${ic('download')}<span>Eski ilovadagi ma’lumotni ko‘chirish</span></button>` : ''}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button></div>`);
 
 /* ---------- chek va vedomost ---------- */
 let paperText = '', paperName = '';
@@ -1029,7 +1262,7 @@ let orderGps = null;
 const showOrderGps = () => { $('#orderGpsText').textContent = orderGps ? `Belgilandi, radius ${orderGps.radius} m` : 'Belgilanmagan'; };
 const ruxLat = s => s.toLowerCase().replace(/[ʻ‘’'`]/g, '').replace(/[^a-z0-9]/g, '');
 function suggestLogin(name, self) { const base = ruxLat(name.trim().split(/\s+/)[0] || '') || 'ishchi'; let l = base, n = 2; while (loginTaken(l, self)) l = base + n++; return l; }
-function loginTaken(l, self) { const a = { ...defaults().auth, ...S.auth }; return [a.adminLogin, a.prorabLogin].some(x => x.toLowerCase() === l) || list(S.workers).some(w => !w.deleted && w.id !== self && String(w.login).toLowerCase() === l); }
+function loginTaken(l, self) { const a = { adminLogin: '', prorabLogin: '', ...S.auth }; return [a.adminLogin, a.prorabLogin].some(x => x.toLowerCase() === l) || list(S.workers).some(w => !w.deleted && w.id !== self && String(w.login).toLowerCase() === l); }
 
 function orderForm(id) {
   const f = resetForm('orderForm'), o = id ? S.orders[id] : null; f.elements.id.value = id || '';
@@ -1043,9 +1276,9 @@ function orderForm(id) {
 function workerForm(id) {
   const f = resetForm('workerForm'), w = id ? worker(id) : null, E = f.elements; E.id.value = id || '';
   $('#workerFormTitle').textContent = w ? 'Ishchini tahrirlash' : 'Yangi ishchi'; $('#salaryDateLabel').textContent = w ? 'Yangi oylik qaysi sanadan' : 'Ish boshlagan sana';
-  E.date.value = w ? today().slice(0, 7) + '-01' : today(); E.salary.closest('.field').hidden = !canMoney(); 
+  E.date.value = w ? today().slice(0, 7) + '-01' : today(); E.salary.closest('.field').hidden = E.card.closest('.field').hidden = !canMoney();
   if (w) { ['name', 'phone', 'position', 'card', 'login', 'pass', 'note'].forEach(k => { E[k].value = w[k] || ''; }); mval(E.salary, salaryAt(w, today())); }
-  else E.pass.value = String(1000 + Math.floor(Math.random() * 9000));
+  if (!E.pass.value) E.pass.value = gen(); if (w && !w.login) E.login.value = suggestLogin(w.name, id);
   f.dataset.auto = w ? '' : '1'; salaryCalc(); openSheet('sh-worker');
 }
 function salaryCalc() { const v = digits($('#workerForm').elements.salary.value), c = $('#salaryCalc'), ym = today().slice(0, 7); c.hidden = !v; c.innerHTML = `1 kun: ${som(v / workdays(ym))} (${mName(ym)}da ${workdays(ym)} ish kuni)`; }
@@ -1061,13 +1294,13 @@ function cashForm(o = {}) {
 function cashSync() { const t = $('#cashForm').elements.type.value, w = !['kirim', 'chiqim'].includes(t); $('#cashWorkerField').hidden = !w; $('#cashMonthField').hidden = !w; $('#cashHint').textContent = { bonus: 'Bonus ishchi balansiga qo‘shiladi, kassadagi pulga tegmaydi.', jarima: 'Jarima ishchi balansidan ayriladi, kassadagi pulga tegmaydi.', avans: 'Kassadan chiqadi va ishchi oyligidan ayriladi.', oylik: 'Kassadan chiqadi va ishchi balansini yopadi.' }[t] || ''; }
 function manualForm(d = {}) { const f = resetForm('manualForm'), E = f.elements; if (!workersOn().length) return toast('Avval ishchi qo‘shing', 'err'); E.worker.innerHTML = wOpts(d.w); E.date.value = d.d || (view === 'davomat' ? V.date : today()); E.date.max = today(); manualCalc(); openSheet('sh-manual'); }
 function manualCalc() { const E = $('#manualForm').elements; if (!E.in.value || !E.out.value || !E.date.value) return; const a = at(E.date.value, E.in.value); let b = at(E.date.value, E.out.value); if (b <= a) b += 864e5; const h = (b - a) / 36e5, has = dayInfo(E.date.value, E.worker.value).shifts.length; $('#manualCalc').innerHTML = `${hText(h)} — <b>${stavkaFor(h)} kun</b>${b - a > 0 && E.out.value <= E.in.value ? ' (ertasi kuni ketgan)' : ''}${has ? '<br><span class="warn">Bu kunda yozuv bor, yangisi uning o‘rniga yoziladi.</span>' : ''}`; }
-async function dropMedia(id) { if (!id) return; const used = [...list(S.reports), ...Object.values(S.messages || {}).flatMap(list)].some(m => m.media === id); if (used) return; idbDo('readwrite', s => s.delete(id)); try { await http(`${DB_ROOT}/samrafMedia/${id}.json`, { method: 'DELETE' }); } catch { /* keyin tozalanadi */ } }
+async function dropMedia(id) { if (!id) return; const used = [...list(S.reports), ...chatNodes(R).flatMap(x => list(x[1]))].some(m => m.media === id); if (used) return; idbDo('readwrite', s => s.delete(id)); try { await db(`samrafMedia/${id}`, { method: 'DELETE' }); } catch { /* keyin tozalanadi */ } }
 
 const A = {
   go: d => go(d.v), back: () => go(tabs().some(t => t.id === 'menyu') ? 'menyu' : tabs()[0].id), closeSheet: () => closeSheet(),
   confirmNo: () => closeSheet('sh-confirm'), confirmYes: () => { const f = confirmFn; confirmFn = null; closeSheet('sh-confirm'); f && f(); },
   togglePass: (d, b) => { const i = $('#passInput'), s = i.type === 'password'; i.type = s ? 'text' : 'password'; b.innerHTML = ic(s ? 'eye-off' : 'eye'); },
-  logout: () => ask('Ilovadan chiqasizmi?', 'Chiqish', logout),
+  logout: async () => { if (outbox.length) await Promise.race([flush(), sleep(4000)]); ask(outbox.length ? `Internet yo‘q: ${outbox.length} ta yozuv hali yuborilmagan. Chiqsangiz, ular o‘chadi.` : 'Ilovadan chiqasizmi?', 'Chiqish', logout); },
   openNotifs: () => { const seen = readTs('notif'); openDyn('Bildirishnomalar', () => { const N = myNotes().slice(0, 60); return N.length ? `<div class="card list">${N.map(noteRow).join('')}</div>` : `<div class="empty">${ic('bell')}<b>Hozircha jim</b>Yangi voqealar shu yerda chiqadi.</div>`; }); if (myNotes().some(n => n.ts > seen)) commit({ [`reads/${U.key}/notif`]: now() }); },
   noteGo: d => { closeSheet('sh-dyn'); if (d.v && TITLES.hasOwnProperty(d.v)) go(d.v); },
   /* davomat */
@@ -1107,7 +1340,7 @@ const A = {
   /* zayavka */
   reqTab: d => { V.reqTab = d.v; render(true); }, newRequest: () => { const f = resetForm('requestForm'); f.elements.date.value = addDays(today(), 1); reqSync(); openSheet('sh-request'); },
   decide: d => {
-    const r = S.requests[d.id]; if (!r || r.status !== 'pending') return; const ok = d.v === 'ok', p = { [`requests/${d.id}/status`]: d.v, [`requests/${d.id}/by`]: U.key };
+    const r = S.requests[d.id]; if (!r || r.status !== 'pending') return; const ok = d.v === 'ok'; if (ok && r.type === 'avans' && !canMoney()) return toast('Avansni boshliq tasdiqlaydi', 'err'); const p = { [`requests/${d.id}/status`]: d.v, [`requests/${d.id}/by`]: U.key };
     if (ok && r.type === 'avans') p['cash/c_' + d.id] = { type: 'avans', amount: r.amount, workerId: r.workerId, date: today(), month: today().slice(0, 7), note: r.text || 'Zayavka bo‘yicha', ts: now(), by: U.key };
     if (ok && r.type === 'ruxsat' && r.date) p[`plans/${r.date}/${r.workerId}`] = { v: 'no', reason: 'Ruxsat olgan', ts: now() };
     Object.assign(p, note(r.workerId, `${REQ[r.type]} so‘rovingiz ${ok ? 'tasdiqlandi' : 'rad etildi'}${r.type === 'avans' ? ': ' + money(r.amount) + ' so‘m' : ''}`, 'men')); commit(p); toast(ok ? (r.type === 'avans' ? 'Tasdiqlandi va kassaga yozildi' : 'Tasdiqlandi') : 'Rad etildi');
@@ -1125,19 +1358,22 @@ const A = {
   /* ishchilar */
   newWorker: () => workerForm(), editWorker: d => workerForm(d.id), showCreds: d => creds(d.id),
   shareCreds: d => { const w = worker(d.id); share(`SamRaf Davomat ilovasi\n${location.origin + location.pathname}\nLogin: ${w.login}\nParol: ${w.pass}`, 'SamRaf Davomat'); },
-  delWorker: d => ask(`${nameOf(d.id)} o‘chirilsinmi? U endi ilovaga kira olmaydi, eski hisoblari saqlanadi.`, 'O‘chirish', () => { const p = { [`workers/${d.id}/deleted`]: true }; Object.entries(S.orders || {}).forEach(([o, v]) => { if ((v.workers || {})[d.id] && isLive(v)) p[`orders/${o}/workers/${d.id}`] = null; }); commit(p); toast('Ishchi o‘chirildi'); }),
+  delWorker: d => ask(`${nameOf(d.id)} o‘chirilsinmi? U endi ilovaga kira olmaydi, eski hisoblari saqlanadi.`, 'O‘chirish', () => { const p = { [`workers/${d.id}/deleted`]: true }, c = ((R.boss || {}).creds || {})[d.id]; Object.entries(S.orders || {}).forEach(([o, v]) => { if ((v.workers || {})[d.id] && isLive(v)) p[`orders/${o}/workers/${d.id}`] = null; }); commitDb({ ...toDb(p), ...(c ? { [credPath(d.id)]: null, ['roles/' + c.uid]: null } : {}) }).then(() => { if (c && !outbox.length) dropAccount(c); }); toast('Ishchi o‘chirildi'); }),
   /* sozlama */
   askNotif: async () => { const r = await Notification.requestPermission(); render(true); if (r === 'granted') { toast('Bildirishnomalar yoqildi'); sysNote('SamRaf Davomat', 'Bildirishnomalar shu ko‘rinishda keladi'); } },
   install: () => { if (installEv) { installEv.prompt(); installEv = null; } else openDyn('Telefonga o‘rnatish', () => '<div class="card"><h3>iPhone</h3><p>Safari’da oching, pastdagi “Ulashish” tugmasini bosing, “Bosh ekranga qo‘shish”ni tanlang.</p></div><div class="card"><h3>Android</h3><p>Chrome’da oching, o‘ng yuqoridagi uch nuqtani bosing, “Ilovani o‘rnatish”ni tanlang.</p></div>'); },
-  refresh: () => { openStream(); pullStateFromFirebase(false).then(ok => ok || toast(SYNC_ERR[syncState] || SYNC_ERR.off, 'err')); },
+  refresh: () => reload().then(ok => toast(ok ? 'Ma’lumotlar yangilandi' : SYNC_ERR[syncState] || SYNC_ERR.off, ok ? '' : 'err')),
+  shield: () => openDyn('Bazani himoyalash', shieldHtml),
+  copyRules: async () => { const t = JSON.stringify(RULES, null, 1); try { await navigator.clipboard.writeText(t); toast('Qoidalar nusxalandi'); } catch { share(t, 'Rules'); } },
+  checkShield: async (d, b) => { b.classList.add('busy'); const net = await checkShield(); b.classList.remove('busy'); if (!net) return toast(SYNC_ERR.off, 'err'); toast(shield === 'ok' ? 'Himoya yoqildi' : 'Baza hali ochiq. Rules qo‘yilib, Publish bosilganini tekshiring.', shield === 'ok' ? '' : 'err'); },
   backup: () => saveFile(`SamRaf_zaxira_${today()}.json`, JSON.stringify(S, null, 1), 'application/json'),
-  cleanMedia: () => ask('30 kundan eski rasm, video va ovozli xabarlar bazadan o‘chirilsinmi? Qaytarib bo‘lmaydi.', 'O‘chirish', () => { const lim = now() - 30 * 864e5, p = {}, ids = new Set(); list(S.reports).forEach(r => { if (r.ts < lim && r.media) { p['reports/' + r.id] = null; ids.add(r.media); } }); Object.keys(S.messages || {}).forEach(c => list(S.messages[c]).forEach(m => { if (m.ts < lim && m.media) { p[`messages/${c}/${m.id}`] = null; ids.add(m.media); } })); if (!ids.size) return toast('Eski media yo‘q'); commit(p); ids.forEach(dropMedia); toast(`${ids.size} ta fayl o‘chirildi`); }),
+  cleanMedia: () => ask('30 kundan eski rasm, video va ovozli xabarlar bazadan o‘chirilsinmi? Qaytarib bo‘lmaydi.', 'O‘chirish', () => { const lim = now() - 30 * 864e5, p = {}, ids = new Set(); list(S.reports).forEach(r => { if (r.ts < lim && r.media) { p['reports/' + r.id] = null; ids.add(r.media); } }); const q = toDb(p); chatNodes(R).forEach(([c, o]) => list(o).forEach(m => { if (m.ts < lim && m.media) { q[`${c}/${m.id}`] = null; ids.add(m.media); } })); if (!ids.size) return toast('Eski media yo‘q'); commitDb(q); ids.forEach(dropMedia); toast(`${ids.size} ta fayl o‘chirildi`); }),
   importOld: () => ask('Shu telefondagi eski ilova ma’lumotlari (ishchi, zakaz, davomat, kassa) qo‘shilsinmi?', 'Ko‘chirish', () => {
     const g = k => lsGet(`sr_${k}_v4`, null), N = fromLegacy({ workers: g('workers') || [], attendance: g('attendance') || {}, orders: g('orders') || [], advances: g('advances') || [], generalExpenses: g('expenses') || [], inventory: g('inventory') || [], tools: g('tools') || [], workshopGPS: g('gps') }), p = {};
     ['workers', 'orders', 'cash', 'materials', 'tools'].forEach(c => { for (const k in N[c]) if (!((S[c] || {})[k])) p[`${c}/${k}`] = N[c][k]; });
     for (const d in N.attendance) for (const w in N.attendance[d]) if (!((S.attendance || {})[d] || {})[w]) p[`attendance/${d}/${w}`] = N.attendance[d][w];
     if (N.workplace && !S.workplace) p.workplace = N.workplace;
-    commit(p); toast('Eski ma’lumotlar ko‘chirildi');
+    commit(p); toast('Ko‘chirildi. Yangi ishchilarga login bering.');
   }),
   /* ishchi */
   plan: d => { if (d.v === 'no') { resetForm2('absentForm'); return openSheet('sh-absent'); } commit({ [`plans/${today()}/${U.key}`]: { v: 'yes', ts: now() }, ...note('boss', `${U.name} bugun ishga chiqadi`, 'davomat') }); toast('Boshliqqa yozildi'); },
@@ -1194,15 +1430,17 @@ const F = {
     const pid = uid('p'), date = E.date.value || today(), nt = E.note.value.trim(), n = pays(o).length + 1;
     commit({ [`orders/${id}/payments/${pid}`]: { amount: a, date, note: nt, ts: now(), by: U.key }, ['cash/c_' + pid]: { type: 'kirim', amount: a, date, note: `${o.title}: ${n}-avans${nt ? ', ' + nt : ''}`, orderId: id, payId: pid, ts: now(), by: U.key } }); chime('ok'); toast('Qabul qilindi va kassaga yozildi'); return true;
   },
-  workerForm(f, E) {
+  async workerForm(f, E) {
     const id = E.id.value || uid('w'), old = worker(E.id.value), name = E.name.value.trim(), login = E.login.value.trim().toLowerCase(), pass = E.pass.value.trim(), sal = digits(E.salary.value), date = E.date.value || today();
-    if (!name) return formErr(f, 'Ismini yozing'); if (canMoney() && !sal) return formErr(f, 'Oylik maoshni yozing'); if (!login || !pass) return formErr(f, 'Login va parolni yozing'); if (loginTaken(login, id)) return formErr(f, 'Bu login band, boshqasini yozing');
-    const d = { name, login, pass, phone: E.phone.value.trim(), position: E.position.value.trim(), card: E.card.value.trim(), note: E.note.value.trim() }, p = {};
+    if (!name) return formErr(f, 'Ismini yozing'); if (canMoney() && !sal) return formErr(f, 'Oylik maoshni yozing'); if (!login || !pass) return formErr(f, 'Login va parolni yozing'); if (!okLogin(login)) return formErr(f, 'Login faqat lotin harfi va raqamdan iborat bo‘lsin'); if (loginTaken(login, id)) return formErr(f, 'Bu login band, boshqasini yozing');
+    const newCred = !old || old.login !== login || old.pass !== pass; if (newCred && pass.length < 8) return formErr(f, AUTH_ERR.WEAK_PASSWORD);
+    const d = { name, phone: E.phone.value.trim(), position: E.position.value.trim(), card: E.card.value.trim(), note: E.note.value.trim() }, p = {};
     if (old) {
       for (const k in d) p[`workers/${id}/${k}`] = d[k];
       if (canMoney() && sal !== salaryAt(old, date)) { const h = { ...(old.salaryHistory || { '2000-01-01': old.salary || sal }) }; Object.keys(h).filter(k => k >= date).forEach(k => delete h[k]); h[date] = sal; p[`workers/${id}/salaryHistory`] = h; p[`workers/${id}/salary`] = sal; Object.assign(p, note(id, `Oyligingiz ${dName(date)}dan ${money(sal)} so‘m`, 'men')); }
-      commit(p); toast('Saqlandi');
-    } else { commit({ ['workers/' + id]: { ...d, salary: sal, startDate: date, createdAt: now() } }); setTimeout(() => creds(id), 60); }
+    } else p['workers/' + id] = { ...d, salary: sal, startDate: date, createdAt: now() };
+    if (newCred) await saveCreds(id, { login, pass }, toDb(p)); else commit(p);
+    if (newCred) setTimeout(() => creds(id), 60); else toast('Saqlandi');
     return true;
   },
   manualForm(f, E) {
@@ -1219,13 +1457,28 @@ const F = {
   materialForm(f, E) { const id = E.id.value, n = E.name.value.trim(); if (!n) return formErr(f, 'Nomini yozing'); commit({ ['materials/' + (id || uid('mt'))]: { name: n, qty: Math.max(0, +E.qty.value || 0), unit: E.unit.value, min: Math.max(0, +E.min.value || 0) } }); toast('Saqlandi'); return true; },
   requestForm(f, E) { const type = E.type.value, a = digits(E.amount.value), text = E.text.value.trim(); if (type === 'avans' && !a) return formErr(f, 'Summani yozing'); if ((type === 'material' || type === 'boshqa') && !text) return formErr(f, 'Nima kerakligini yozing'); commit({ ['requests/' + uid('q')]: { workerId: U.key, type, amount: type === 'avans' ? a : 0, date: type === 'ruxsat' ? E.date.value : '', text, status: 'pending', ts: now() }, ...note('boss', `${U.name}: ${REQ[type].toLowerCase()} so‘radi${type === 'avans' ? ', ' + money(a) + ' so‘m' : ''}`, 'zayavka') }); toast('Boshliqqa yuborildi'); return true; },
   absentForm(f, E) { const r = E.reason.value.trim(); commit({ [`plans/${today()}/${U.key}`]: { v: 'no', reason: r, ts: now() }, ...note('boss', `${U.name} bugun ishga chiqmaydi${r ? ': ' + r : ''}`, 'davomat') }); toast('Boshliqqa xabar berildi'); return true; },
-  authForm(f, E) {
-    const adm = U.role === 'admin', a = { ...defaults().auth, ...S.auth }; for (const k of adm ? ['adminLogin', 'adminPass', 'prorabLogin', 'prorabPass'] : ['prorabLogin', 'prorabPass']) { a[k] = k.endsWith('Login') ? E[k].value.trim().toLowerCase() : E[k].value.trim(); if (!a[k]) return formErr(f, 'Hamma maydonni to‘ldiring'); }
-    if (a.adminLogin.toLowerCase() === a.prorabLogin.toLowerCase() || list(S.workers).some(w => !w.deleted && [a.adminLogin, a.prorabLogin].includes(w.login))) return formErr(f, 'Bu login boshqa odamda bor'); formErr(f, ''); commit({ auth: a }); toast('Parollar saqlandi'); document.activeElement.blur(); return false;
+  async authForm(f, E) {
+    const chg = [];
+    for (const k of U.role === 'admin' ? ['admin', 'prorab'] : ['prorab']) {
+      const login = E[k + 'Login'].value.trim().toLowerCase(), pass = E[k + 'Pass'].value.trim(), l0 = S.auth[k + 'Login'], p0 = S.auth[k + 'Pass']; if (login === l0 && pass === p0) continue;
+      if (!okLogin(login)) return formErr(f, 'Login faqat lotin harfi va raqamdan iborat bo‘lsin'); if (pass.length < 8) return formErr(f, AUTH_ERR.WEAK_PASSWORD);
+      if (login === S.auth[(k === 'admin' ? 'prorab' : 'admin') + 'Login'] || list(S.workers).some(w => !w.deleted && w.login === login)) return formErr(f, AUTH_ERR.EMAIL_EXISTS);
+      chg.push([k, { login, pass }]);
+    }
+    formErr(f, ''); for (const [k, c] of chg) await saveCreds(k, c);
+    toast(chg.length ? 'Yangi parol saqlandi' : 'O‘zgarish yo‘q'); document.activeElement.blur(); return false;
+  },
+  async setupForm(f, E) {
+    const a = E.adminPass.value.trim(), p = E.prorabPass.value.trim(); if (a.length < 8 || p.length < 8) return formErr(f, AUTH_ERR.WEAK_PASSWORD); if (a === p) return formErr(f, 'Boshliq va prorab paroli har xil bo‘lsin');
+    formErr(f, ''); const b = $('#setupProg'); b.hidden = false;
+    try { await runSetup(a, p, (n, of) => { b.textContent = `Akkauntlar tayyorlanmoqda: ${n}/${of}`; }); } finally { b.hidden = true; }
+    start('admin'); setTimeout(() => A.shield(), 350); return true;
   }
 };
 document.addEventListener('submit', e => { const f = e.target, h = F[f.getAttribute('id')];   // f.id ishlatilmaydi: formada name="id" maydoni bor
-  if (!h) return; e.preventDefault(); if (h(f, f.elements) && f.closest('.sheet')) closeSheet(f.closest('.sheet').id); });
+  if (!h) return; e.preventDefault(); const b = $('[type=submit]', f), end = ok => { if (ok && f.closest('.sheet')) closeSheet(f.closest('.sheet').id); }, r = h(f, f.elements);
+  if (!(r instanceof Promise)) return end(r); b.classList.add('busy'); b.disabled = true;
+  r.then(end, x => formErr(f, authErr(x))).finally(() => { b.classList.remove('busy'); b.disabled = false; }); });
 
 /* ===================== 10. LOGIN, DOCK, BILDIRISHNOMA, ISHGA TUSHIRISH ===================== */
 $('#loginForm').addEventListener('submit', async e => {
@@ -1233,24 +1486,35 @@ $('#loginForm').addEventListener('submit', async e => {
   const login = $('#loginInput').value.trim().toLowerCase(), pass = $('#passInput').value.trim(), err = $('#loginError'), btn = $('#loginBtn');
   if (!login || !pass) { err.textContent = 'Login va parolni yozing'; err.hidden = false; return; }
   err.hidden = true; btn.classList.add('busy');
-  const online = await pullStateFromFirebase(false, true);        // har safar eng yangi parollar olinadi
-  btn.classList.remove('busy');
-  const a = { ...defaults().auth, ...S.auth }; let key = null;
-  if (login === String(a.adminLogin).trim().toLowerCase() && pass === String(a.adminPass).trim()) key = 'admin';
-  else if (login === String(a.prorabLogin).trim().toLowerCase() && pass === String(a.prorabPass).trim()) key = 'prorab';
-  else { const w = list(S.workers).find(x => !x.deleted && String(x.login).trim().toLowerCase() === login && String(x.pass).trim() === pass); if (w) key = w.id; }
-  if (!key) { err.textContent = online ? 'Login yoki parol noto‘g‘ri' : `${SYNC_ERR[syncState] || SYNC_ERR.off}. Bu login shu telefonda saqlanmagan.`; err.hidden = false; $('.login-card').classList.add('shake'); setTimeout(() => $('.login-card').classList.remove('shake'), 500); return; }
-  if (!online) toast(`${SYNC_ERR[syncState] || SYNC_ERR.off}. Ma’lumot faqat shu telefonda saqlanadi.`, 'err');
-  lsSet(LS_SESS, { key }); $('#passInput').value = ''; start(key);
+  const no = t => { err.textContent = t; err.hidden = false; $('.login-card').classList.add('shake'); setTimeout(() => $('.login-card').classList.remove('shake'), 500); };
+  try {
+    let a; try { if (!okLogin(login)) throw Object.assign(new Error('auth'), { code: 'EMAIL' }); a = await acc('signInWithPassword', mail({ login, pass })); }
+    catch (x) { if (x.code === 'OFF' || !await askSetup(login, pass)) no(authErr(x)); return; }
+    sess = mkSess('', a); const r = await db('samrafData/roles/' + a.localId); if (!r.ok) throw bad(r); const key = await r.json();
+    if (!key) { sess = null; if (!await askSetup(login, pass)) no('Bu login o‘chirilgan'); return; }
+    saveSess({ ...sess, key }); setUser(key); R = {}; S = compose();
+    if (!await pullStateFromFirebase()) { const t = SYNC_ERR[syncState] || SYNC_ERR.off; if (U) { U = null; saveSess(null); no(t); } return; }
+    $('#passInput').value = ''; start(key);
+  } catch (x) { sess = null; no(SYNC_ERR[errState(x)]); } finally { btn.classList.remove('busy'); }
 });
+/* himoya hali yoqilmagan bo'lsa: boshliq eski paroli bilan kirib, yangisini qo'yadi */
+async function askSetup(login, pass) {
+  if (!await needSetup()) return false;
+  const O = oldForm(await openGet('samrafData')), low = v => String(v ?? '').trim().toLowerCase(), w = list(O.workers).find(x => !x.deleted && low(x.login) === login && String(x.pass).trim() === pass), was = lsGet(LS_SETUP, {});
+  if (login === low(O.auth.adminLogin) && (pass === String(O.auth.adminPass).trim() || pass === (was.admin || {}).pass)) { const f = resetForm('setupForm'); f.elements.adminPass.value = (was.admin || {}).pass || ''; f.elements.prorabPass.value = (was.prorab || {}).pass || gen(); openSheet('sh-setup'); return true; }
+  if (w || (login === low(O.auth.prorabLogin) && pass === String(O.auth.prorabPass).trim())) { const e = $('#loginError'); e.textContent = 'Ilova himoyalanmoqda. Boshliq sizga yangi parol beradi.'; e.hidden = false; return true; }
+  return false;
+}
+function setUser(key) { U = { key, role: key === 'admin' || key === 'prorab' ? key : 'worker', name: '' }; synced = false; }
 function start(key) {
-  U = { key, role: key === 'admin' || key === 'prorab' ? key : 'worker', name: nameOf(key) };
+  if (!U || U.key !== key) { setUser(key); const c = lsGet(LS_STATE, null); R = c && c.k === key ? c.r : {}; overlay(); S = compose(); }
+  U.name = nameOf(key); const old1 = synced && lsGet('samraf_davomat_outbox_v1', null); if (old1) { localStorage.removeItem('samraf_davomat_outbox_v1'); old1.forEach(commit); }   // eski ilovada yuborilmay qolgan yozuvlar
   if (local.user !== key) { local = { user: key, notif: now(), msg: now() }; lsSet(LS_LOCAL, local); }
-  $('#login').hidden = true; $('#app').hidden = false; view = ''; go(tabs()[0].id); openStream(); syncClock(); flush(); setTimeout(housekeeping, 8000); requestAnimationFrame(setupGlass);
+  $('#login').hidden = true; $('#app').hidden = false; view = ''; go(tabs()[0].id); openStream(); syncClock(); flush(); setTimeout(housekeeping, 8000); checkShield(); requestAnimationFrame(setupGlass);
 }
 function logout() {
-  closeStream(); gpsStop(); if (rec) rec.r.stop(); while (openSheets().length) { if (P) P.busy = false; closeSheet(); }
-  localStorage.removeItem(LS_SESS); U = null; view = ''; document.body.classList.remove('chatting'); $('#banner').hidden = true; $('#app').hidden = true; $('#login').hidden = false; $$('.view').forEach(v => { v.classList.remove('on'); });
+  closeStream(); clearTimeout(againT); clearTimeout(retryT); clearTimeout(saveT); shield = ''; synced = false; gpsStop(); if (rec) rec.r.stop(); while (openSheets().length) { if (P) P.busy = false; closeSheet(); }
+  [LS_SESS, LS_STATE, LS_OUT].forEach(k => localStorage.removeItem(k)); sess = null; outbox = []; U = null; R = {}; S = compose(); idbDo('readwrite', s => s.clear()); urls.clear(); thumbs.clear(); view = ''; document.body.classList.remove('chatting'); $('#banner').hidden = true; $('#app').hidden = true; $('#login').hidden = false; $$('.view').forEach(v => { v.classList.remove('on'); });
 }
 
 /* ---------- liquid glass dock ---------- */
@@ -1299,10 +1563,20 @@ function incoming() {
   chime('msg'); toast(all.length > 3 ? `${all.length} ta yangi xabar bor` : l.t, 'note'); if (document.hidden) all.slice(-3).forEach(x => sysNote(x.h, x.t, x.v));
 }
 function housekeeping() {                    // baza shishib ketmasligi uchun eskilarini tozalash
-  if (!U || U.role !== 'admin' || !synced || syncState !== 'on') return; const p = {}, ids = [];
-  list(S.notifications).sort((a, b) => b.ts - a.ts).slice(400).forEach(n => { p['notifications/' + n.id] = null; });
-  Object.keys(S.messages || {}).forEach(c => msgs(c).slice(0, -500).forEach(m => { p[`messages/${c}/${m.id}`] = null; if (m.media) ids.push(m.media); }));
-  if (Object.keys(p).length) { commit(p); ids.forEach(dropMedia); }
+  if (!U || U.role !== 'admin' || !synced || syncState !== 'on' || outbox.length) return; const p = {}, ids = [], newest = o => list(o).sort((a, b) => b.ts - a.ts), X = R.priv || {}, B = R.boss || {}, M = R.money || {}, C = { ...B.creds, ...(R.adm || {}).creds };
+  newest(B.notes).slice(400).forEach(n => { p['boss/notes/' + n.id] = null; });
+  for (const w in X) newest(X[w].notes).slice(100).forEach(n => { p[`priv/${w}/notes/${n.id}`] = null; });
+  chatNodes(R).forEach(([c, o]) => newest(o).slice(500).forEach(m => { p[`${c}/${m.id}`] = null; if (m.media) ids.push(m.media); }));
+  /* rollar faqat ma'lum akkauntlarda qoladi */
+  if (C.admin) { const ok = Object.fromEntries(Object.entries(C).map(([k, c]) => [c.uid, k])); for (const u in R.roles) if (!ok[u]) p['roles/' + u] = null; for (const u in ok) if ((R.roles || {})[u] !== ok[u]) p['roles/' + u] = ok[u]; }
+  /* ishchilardagi nusxalar asl yozuv bilan solishtiriladi */
+  const want = {}, put1 = (w, c, id, v) => { ((want[w] = want[w] || { jobs: {}, ops: {} })[c])[id] = v; };
+  for (const o in B.orders) for (const w in B.orders[o].workers) put1(w, 'jobs', o, B.orders[o]);
+  for (const c in M.cash) if (M.cash[c].workerId) put1(M.cash[c].workerId, 'ops', c, M.cash[c]);
+  for (const w of new Set([...Object.keys(X), ...Object.keys(want)])) for (const c of ['jobs', 'ops']) { const a = (X[w] || {})[c] || {}, b = (want[w] || {})[c] || {}; for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) if (!same(a[id], b[id])) p[`priv/${w}/${c}/${id}`] = b[id] || null; }
+  for (const o in M.orders) if (!(B.orders || {})[o]) p['money/orders/' + o] = null;
+  for (const w in B.workers) { const n = Object.fromEntries(NAME.filter(k => B.workers[w][k] !== undefined).map(k => [k, B.workers[w][k]])); if (!same(n, ((R.pub || {}).names || {})[w])) p['pub/names/' + w] = n; if (!same((M.pay || {})[w], (X[w] || {}).pay)) p[`priv/${w}/pay`] = (M.pay || {})[w] || null; }
+  if (Object.keys(p).length) { commitDb(p); ids.forEach(dropMedia); }
 }
 
 /* ---------- har soniyada ---------- */
@@ -1335,4 +1609,8 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
   navigator.serviceWorker.addEventListener('message', e => { if (U && e.data && e.data.view) go(e.data.view); });
 }
-(() => { const s = lsGet(LS_SESS, null); if (s && s.key && (s.key === 'admin' || s.key === 'prorab' || activeWorker(s.key))) { start(s.key); setTimeout(() => { if (syncState !== 'on') pullStateFromFirebase(true); }, 5000); } else $('#login').hidden = false; })();
+(() => {
+  const was = localStorage.getItem('samraf_davomat_session_v1'); ['samraf_davomat_state_v1', 'samraf_davomat_state_v1_eski', 'samraf_davomat_session_v1'].forEach(k => localStorage.removeItem(k));   // eski ilova parollarni telefonda ochiq saqlagan
+  if (sess && sess.key) return start(sess.key);
+  $('#login').hidden = false; if (was) { const e = $('#loginError'); e.textContent = 'Ilova himoyalandi. Yangi parol bilan qayta kiring.'; e.hidden = false; }
+})();

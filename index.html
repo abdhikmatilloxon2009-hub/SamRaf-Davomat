@@ -207,6 +207,19 @@
     <div class="sheet-h"><h2 id="dynTitle"></h2><button class="ibtn" data-act="closeSheet" aria-label="Yopish"><svg class="ic"><use href="#i-x"/></svg></button></div>
     <div id="dynBody" class="sheet-b"></div></div></div>
 
+  <div class="sheet" id="sh-setup" role="dialog" aria-modal="true" hidden><form class="panel" id="setupForm" novalidate>
+    <div class="sheet-h"><h2>Bazani himoyalash</h2><button type="button" class="ibtn" data-act="closeSheet" aria-label="Yopish"><svg class="ic"><use href="#i-x"/></svg></button></div>
+    <div class="sheet-b">
+      <p>Eski parollar ishlamay qoladi. Yangi parollarni qo‘ying, ishchilarnikini ilova o‘zi yaratadi. Ma’lumotlar saqlanib qoladi.</p>
+      <label class="field"><span>Boshliqning yangi paroli (kamida 8 ta belgi)</span><input name="adminPass" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>Prorabning yangi paroli</span><input name="prorabPass" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+      <p class="mut small">Boshliq parolini yozib qo‘ying, uni hech kimga bermang.</p>
+      <p class="calc" id="setupProg" role="status" hidden></p>
+      <p class="form-err" hidden></p>
+    </div>
+    <div class="sheet-f"><button class="btn hot big" type="submit">Himoyani yoqish</button></div>
+  </form></div>
+
   <div class="sheet" id="sh-order" role="dialog" aria-modal="true" hidden><form class="panel" id="orderForm" novalidate>
     <div class="sheet-h"><h2 id="orderFormTitle">Yangi zakaz</h2><button type="button" class="ibtn" data-act="closeSheet" aria-label="Yopish"><svg class="ic"><use href="#i-x"/></svg></button></div>
     <div class="sheet-b">
