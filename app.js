@@ -258,7 +258,7 @@ const SYNC_ERR = { off: 'Internet yo‘q', denied: 'Bazaga ruxsat berilmadi', no
 const errState = e => e.status === 401 || e.status === 403 ? 'denied' : e.status === 404 || e.status === 423 ? 'nodb' : 'off';
 function setSync(s) {
   if ((s === 'denied' || s === 'nodb') && syncState !== s) toast(SYNC_ERR[s], 'err');
-  const ch = syncState !== s; syncState = s; if (ch && view === 'sozlama') render();
+  const ch = syncState !== s; syncState = s; if (ch && (view === 'sozlama' || talking())) render(); markWait();
   const d = $('#syncDot'), T = { on: 'Ulangan', busy: 'Yangilanmoqda', ...SYNC_ERR };
   d.className = 'sync ' + (s === 'denied' || s === 'nodb' ? 'off' : s); d.title = T[s]; d.setAttribute('aria-label', T[s]);
 }
@@ -618,9 +618,9 @@ async function fillMedia(el) {
 function hydrate(root) { $$('.media[data-id]:not([data-h])', root).forEach(el => { el.dataset.h = 1; io ? io.observe(el) : fillMedia(el); }); }
 function mediaHtml(m) {
   if (!m.media) return '';
-  if (m.kind === 'audio') return `<div class="voice"><button class="ibtn" data-act="playVoice" data-id="${esc(m.media)}" aria-label="Ovozli xabarni eshitish">${ic('play')}</button><div class="bar"><i style="width:0"></i></div><span class="small num">${mmss(m.dur || 0)}</span></div>`;
+  if (m.kind === 'audio') return `<div class="voice"><button class="ibtn" data-act="playVoice" data-id="${esc(m.media)}" aria-label="Ovozli xabarni eshitish">${ic('play')}</button><div class="grow">${waveHtml(m)}<span class="num dur">${mmss(m.dur || 0)}</span></div></div>`;
   const ratio = m.w && m.h ? `style="aspect-ratio:${Math.max(.7, Math.min(2, m.w / m.h)).toFixed(3)}"` : '';
-  return `<button class="media" ${ratio} data-act="openMedia" data-id="${esc(m.media)}" data-kind="${esc(m.kind)}" aria-label="${m.kind === 'video' ? 'Videoni ochish' : 'Rasmni ochish'}">${m.kind === 'video' ? `<span class="play">${ic('play')}</span>` : ''}</button>`;
+  return `<button class="media" ${ratio} data-act="openMedia" data-id="${esc(m.media)}" data-kind="${esc(m.kind)}" aria-label="${m.kind === 'video' ? 'Videoni ochish' : 'Rasmni ochish'}">${m.kind === 'video' ? `<span class="play">${ic('play')}</span>${m.dur ? `<span class="vdur num">${mmss(m.dur)}</span>` : ''}` : ''}</button>`;
 }
 async function shrinkImage(file) {
   const u = URL.createObjectURL(file), im = new Image();
@@ -662,19 +662,26 @@ function openPreview(p) {
   openSheet('sh-preview');
 }
 function dropPreview() { if (P) URL.revokeObjectURL(P.url); P = null; const m = $('#previewBox video,#previewBox audio'); if (m) m.pause(); setTimeout(() => { if (!P) $('#previewBox').innerHTML = ''; }, 300); }
+/* ovozli xabar to'lqini: yozuvning haqiqiy balandligi, 32 ta raqam */
+async function peaks(blob) {
+  try {
+    const x = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 44100), d = (await x.decodeAudioData(await blob.arrayBuffer())).getChannelData(0), n = 32, z = Math.floor(d.length / n), st = Math.max(1, z >> 9);
+    const v = Array.from({ length: n }, (_, i) => { let t = 0, c = 0; for (let j = i * z; j < (i + 1) * z; j += st) { t += d[j] * d[j]; c++; } return Math.sqrt(t / (c || 1)); }), mx = Math.max(...v); return mx > .0005 ? v.map(a => Math.round(a / mx * 9)).join('') : '';
+  } catch { return ''; }
+}
 async function sendPreview() {
   if (!P || P.busy) return;
   P.busy = true; const p = P, btn = $('#previewSendBtn'), bar = $('#previewProg'), text = $('#previewText').value.trim();
   btn.classList.add('busy'); $('#previewErr').hidden = true; bar.hidden = false; bar.firstElementChild.style.width = '6%';
   try {
     const media = await uploadMedia(p.blob, p, k => { bar.firstElementChild.style.width = Math.max(6, k * 100) + '%'; });
-    const base = { kind: p.kind, media, text, w: p.w || 0, h: p.h || 0, dur: Math.round(p.dur || 0) };
+    const base = { kind: p.kind, media, text, w: p.w || 0, h: p.h || 0, dur: Math.round(p.dur || 0) }; if (p.kind === 'audio') { const wf = await peaks(p.blob); if (wf) base.wf = wf; }
     if (p.target.type === 'report') {
       const o = (S.orders || {})[p.target.orderId] || {};
       commit({ ['reports/' + uid('r')]: { ...base, orderId: p.target.orderId || '', from: U.key, ts: now() }, ...msgPatch('group', { ...base, report: o.title || 'Kunlik ish' }), ...note('boss', `${U.name} atchot yubordi: ${o.title || 'kunlik ish'}`, 'atchot') });
       toast('Atchot boshliqqa yuborildi');
     } else { commit(msgPatch(p.target.chat, { ...base, ...(p.target.reply ? { reply: p.target.reply } : {}) })); setReply(null); }
-    p.busy = false; closeSheet('sh-preview'); scrollChat(true);
+    p.busy = false; closeSheet('sh-preview'); scrollChat();
   } catch { p.busy = false; $('#previewErr').textContent = 'Yuborilmadi. Internetni tekshirib, qayta bosing.'; $('#previewErr').hidden = false; bar.hidden = true; }
   btn.classList.remove('busy');
 }
@@ -711,9 +718,11 @@ function closeSheet(id) {
 addEventListener('popstate', () => {
   guard = false;
   if (openSheets().length) { closeSheet(); if (openSheets().length) { history.pushState({ g: 1 }, ''); guard = true; } }
+  else if (U && !$('#pop').hidden) { $('#pop').click(); history.pushState({ g: 1 }, ''); guard = true; }
+  else if (U && talking()) closeChat();
   else if (U && !tabs().some(t => t.id === view)) goBack();
 });
-addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('#pop').hidden) $('#pop').click(); else closeSheet(); } });
 $('#sheets').addEventListener('click', e => { if (e.target.classList.contains('sheet') && !e.target.classList.contains('center') && e.target.id !== 'sh-preview' && !$('form.panel', e.target)) closeSheet(e.target.id); });
 /* tepasidan ushlab pastga tortib yopish. Yozuv kiritiladigan oynalarda yo'q: yozilgani yo'qolmasin */
 $$('.sheet').forEach(sh => {
@@ -756,15 +765,12 @@ function go(id) {
   view = id; if (to >= 0) lastTab = id;
   $$('.view').forEach(v => { const on = v.id === 'v-' + id; v.classList.toggle('on', on); v.classList.toggle('enter', on && !same); });
   clearTimeout(enterT); enterT = setTimeout(() => $$('.view.enter').forEach(v => v.classList.remove('enter')), 1400);
-  document.body.classList.toggle('chatting', id === 'chat');
-  $('#backBtn').hidden = tabs().some(t => t.id === id);
+  V.chatOpen = false; chatMode();
   if (!same) scrollTo(0, 0);
   if (!tabs().some(t => t.id === id) && !guard) { history.pushState({ g: 1 }, ''); guard = true; }
   if (id === 'sozlama') fillSettings();
-  if (id === 'chat') { drawnChat = ''; }
   id === 'bugun' ? gpsStart() : gpsStop();
   render(true);
-  if (id === 'chat') scrollChat(true);
 }
 const goBack = () => go(tabs().some(t => t.id === lastTab) ? lastTab : tabs()[0].id);
 let rq = 0;
@@ -772,8 +778,9 @@ function render(nowFlag) { if (nowFlag === true) { cancelAnimationFrame(rq); rq 
 function draw() {
   if (!U) return;
   const el = $('#v-' + view); if (!el) return;
-  $('#topTitle').textContent = view === 'bugun' ? `Salom, ${U.name.split(' ')[0]}!` : TITLES[view];
-  $('#topSub').textContent = view === 'chat' ? '' : dFull(today());
+  $('#topTitle').textContent = talking() ? chatName(curChat().peer) : view === 'bugun' ? `Salom, ${U.name.split(' ')[0]}!` : TITLES[view];
+  $('#topSub').innerHTML = talking() ? chatStatus(curChat().peer) : view === 'chat' ? '' : dFull(today());
+  put($('#topAva'), talking() ? cava(curChat().peer) : ''); $('#backBtn').hidden = !talking() && tabs().some(t => t.id === view);
   drawDock();
   const f = document.activeElement;
   if (!(el.contains(f) && /INPUT|SELECT|TEXTAREA/.test(f.tagName)) || view === 'chat') VIEWS[view] && VIEWS[view](el);
@@ -805,9 +812,16 @@ const shiftText = i => i.shifts.map(s => `${hm(s.in)}–${s.out ? hm(s.out) : i.
 function whereIs(w, os = openShift(w)) {
   if (!os) return null;
   const l = (S.locations || {})[w], c = os.shift.gpsIn, g = l && l.lat && l.ts >= os.shift.in - 6e4 ? l : c && c.lat ? { ...c, ts: os.shift.in } : null;
-  const n = g && nearest(g, w), at = n && n.d <= (n.radius || 150) + 100 ? n : null;   // GPS xatosi uchun 100 m qo'shimcha
+  const n = g && nearest(g, w), at = n ? n.d <= (n.radius || 150) + 100 ? n : null : places(w).find(p => p.name === os.shift.place) || places(w)[0] || null;   // GPS xatosi uchun 100 m qo'shimcha; GPS yo'q bo'lsa kelganda yozilgan joy
   const mine = orders().filter(o => isLive(o) && (o.workers || {})[w]), run = mine.filter(o => o.status === 'progress'), rest = mine.filter(o => o.status !== 'ready');
   return { w, g, at, jobs: at && at.orderId ? mine.filter(o => o.id === at.orderId) : run.length ? run : rest.length ? rest : mine, place: at ? at.name : g ? 'Ish joyidan tashqarida' : os.shift.place || '' };
+}
+/* har bir ish joyida kim ishlayapti: sex, joyi belgilangan zakazlar va joydan tashqaridagilar */
+function peopleAt() {
+  const wp = S.workplace, P = new Map(); if (wp && wp.lat) P.set('sex', { ...wp, k: 'sex', name: wp.name || 'Asosiy ish joyi', ppl: [] });
+  orders().filter(o => isLive(o) && o.gps).forEach(o => P.set(o.id, { ...o.gps, k: o.id, name: o.title, ppl: [] }));
+  workersOn().forEach(w => { const h = whereIs(w.id); if (!h || !h.at && !h.g) return; const k = h.at ? h.at.orderId || 'sex' : w.id; if (!P.has(k)) P.set(k, { lat: h.g.lat, lng: h.g.lng, k, name: h.place, out: true, ppl: [] }); P.get(k).ppl.push(h); });
+  return [...P.values()].sort((a, b) => !!b.ppl.length - !!a.ppl.length);
 }
 const jobText = h => h.jobs.map(o => o.title).join(', ') || 'Zakaz biriktirilmagan';
 
@@ -843,7 +857,8 @@ VIEWS.davomat = () => {
       <button data-act="newManual">${ic('clock-plus')}Qo‘lda davomat</button>
     </div>`);
   put($('#davList'), `<div class="sec"><h2>Bugun</h2><button class="btn mini" data-act="go" data-v="kunlar">${ic('calendar-days', 's')}<span>Kalendar</span></button></div>${dayList(t, true)}`);
-  $('#homeNote').textContent = inNow ? '' : 'Hozir hech kim ishda emas';
+  const At = peopleAt(), first = w => esc(nameOf(w).split(' ')[0]);
+  put($('#homePlaces'), At.filter(p => p.ppl.length || p.k === 'sex').map(p => `<button class="li" data-act="placeGo" data-lat="${p.lat}" data-lng="${p.lng}"><span class="tile">${ic(p.k === 'sex' ? 'flame' : p.out ? 'navigation' : 'hammer')}</span><div class="grow"><div class="t ellip">${esc(p.name)}</div><div class="${p.ppl.length ? 'here' : 'mut small'}">${p.ppl.length ? p.ppl.map(h => `<span>${ava(h.w)}${first(h.w)}</span>`).join('') : 'Hozir hech kim ishlamayapti'}</div></div>${p.ppl.length ? `<div class="stv-b">${p.ppl.length}<small>kishi</small></div>` : ''}</button>`).join(''));
   const has = S.workplace || orders().some(o => isLive(o) && o.gps); $('#homeMapCard').hidden = !has; if (has) drawMap('homeMap');
 };
 
@@ -973,54 +988,48 @@ VIEWS.xarita = () => {
   drawMap('liveMap');
 };
 /* Jonli karta: ishlab turganlar turgan joyi bo'yicha yig'iladi, yorliqda ismi va zakazi. Bosh sahifada (homeMap) kichik, "Manzil va GPS"da (liveMap) katta */
-const MAPS = {};
+const MAPS = {}; let lookAt = null;         // lookAt: katta karta ochilganda ko'rsatiladigan joy
 async function drawMap(id) {
   try { await leaflet(); } catch { if (!MAPS[id]) $('#' + id).innerHTML = '<p class="empty">Xarita yuklanmadi. Internetni tekshiring.</p>'; return; }
   const box = $('#' + id); if (!U || !box.offsetParent) return;
-  const home = id === 'homeMap', wp = S.workplace, os = orders().filter(o => isLive(o) && o.gps), at = new Map(), idle = [];
-  workersOn().forEach(w => {
-    const h = whereIs(w.id), l = (S.locations || {})[w.id]; if (!h || !h.g) { if (!home && !h && l && l.lat) idle.push([w.id, l]); return; }
-    const k = h.at ? h.at.orderId || 'sex' : w.id, p = h.at || h.g, e = at.get(k) || { lat: +p.lat, lng: +p.lng, head: h.at && h.at.orderId ? '' : h.place, n: 0, jobs: new Map() }, j = jobText(h);
-    e.n++; e.jobs.set(j, [...(e.jobs.get(j) || []), nameOf(w.id).split(' ')[0]]); at.set(k, e);
-  });
+  const home = id === 'homeMap', wp = S.workplace, at = peopleAt(), idle = [];
+  if (!home) workersOn().forEach(w => { const l = (S.locations || {})[w.id]; if (!openShift(w.id) && l && l.lat) idle.push([w.id, l]); });
   const M = MAPS[id] = MAPS[id] || (() => {
     box.innerHTML = ''; const m = L.map(id, { zoomControl: false, dragging: !home || !L.Browser.mobile, scrollWheelZoom: !home, zoomSnap: home ? .25 : 1 }).setView(wp ? [wp.lat, wp.lng] : [39.6542, 66.9597], wp ? 15 : 12); tiles(m);
     m.on('moveend', () => spread(m)); return { m, l: L.layerGroup().addTo(m), sig: '', keys: '' };
   })(), { m, l } = M;
   m.invalidateSize();
-  const sig = JSON.stringify([wp, os.map(o => [o.id, o.title, o.gps]), [...at].map(([k, e]) => [k, e, [...e.jobs]]), idle]), keys = JSON.stringify([wp && [wp.lat, wp.lng], os.map(o => o.gps), [...at].map(([k, e]) => k === 'sex' || (S.orders || {})[k] ? k : k + e.lat.toFixed(3) + e.lng.toFixed(3))]);
-  if (sig === M.sig) return;
+  const sig = JSON.stringify([at.map(p => [p, p.ppl.map(h => [nameOf(h.w), jobText(h)])]), idle]), keys = JSON.stringify(at.map(p => [p.k, p.lat.toFixed(3), p.lng.toFixed(3)])), look = () => { if (!home && lookAt) { m.setView(lookAt, 17, { animate: false }); lookAt = null; } };
+  if (sig === M.sig) return look();
   M.sig = sig; l.clearLayers();
-  const b = [], useI = n => `<svg class="ic"><use href="#i-${n}"/></svg>`, add = (g, x) => { x.addTo(l); b.push([+g.lat, +g.lng]); };
-  const zone = (g, k, name, icon) => { L.circle([g.lat, g.lng], { radius: g.radius, color: tone('--accent'), weight: 1.5, fillOpacity: .12 }).addTo(l); if (at.has(k)) b.push([+g.lat, +g.lng]); else add(g, L.marker([g.lat, g.lng], { icon: pin(useI(icon), 'var(--raise2);--pi:var(--text-primary)') }).bindPopup(esc(name))); };
-  if (wp) zone(wp, 'sex', wp.name || 'Asosiy ish joyi', 'flame');
-  os.forEach(o => zone(o.gps, o.id, o.title, 'hammer'));
+  const b = [], add = (g, x) => { x.addTo(l); b.push([+g.lat, +g.lng]); };
   idle.forEach(([w, g]) => add(g, L.marker([g.lat, g.lng], { icon: pin(esc(nameOf(w).slice(0, 2).toUpperCase()), 'var(--cool)') }).bindPopup(`${esc(nameOf(w))}, ishda emas<br>${dName(dkey(g.ts))}, ${hm(g.ts)}`)));
-  at.forEach(e => {
-    const J = [...e.jobs], N = J.flatMap(j => j[1]), html = `<div class="spot full t"><div class="spot-b">${e.head ? `<small>${esc(e.head)}</small>` : ''}${J.slice(0, 3).map(([t, n]) => `<p><b>${esc(n.slice(0, 3).join(', '))}${n.length > 3 ? ` +${n.length - 3}` : ''}</b><span>${esc(t)}</span></p>`).join('')}${J.length > 3 ? `<small>yana ${J.length - 3} ta zakaz</small>` : ''}</div><div class="spot-b"><b>${esc(N.slice(0, 2).join(', '))}${N.length > 2 ? ` +${N.length - 2}` : ''}</b></div><i>${e.n}</i></div>`;
-    add(e, L.marker([e.lat, e.lng], { zIndexOffset: 1000, icon: L.divIcon({ className: '', iconSize: [0, 0], html }) }).on('click', () => m.setView([e.lat, e.lng], Math.max(17, m.getZoom()))));
+  at.forEach(p => {
+    const n = p.ppl.length, N = p.ppl.map(h => nameOf(h.w).split(' ')[0]), J = new Map(); p.ppl.forEach((h, i) => { const t = p.k === 'sex' || p.out ? jobText(h) : ''; J.set(t, [...(J.get(t) || []), N[i]]); });
+    const L = [...J], html = `<div class="spot ${n ? '' : 'none '}full t"><div class="spot-b"><small>${esc(p.name)}${n > 1 ? `, ${n} kishi` : ''}</small>${n ? L.slice(0, 3).map(([t, x]) => `<p><b>${esc(x.slice(0, 3).join(', '))}${x.length > 3 ? ` +${x.length - 3}` : ''}</b>${t ? `<span>${esc(t)}</span>` : ''}</p>`).join('') : '<p>hech kim yo‘q</p>'}${L.length > 3 ? `<small>yana ${L.length - 3} ta zakaz</small>` : ''}</div><div class="spot-b"><b>${n ? `${esc(N.slice(0, 2).join(', '))}${n > 2 ? ` +${n - 2}` : ''}` : esc(p.name)}</b></div><i>${n || ''}</i></div>`;
+    if (!p.out) window.L.circle([p.lat, p.lng], { radius: p.radius, color: tone(n ? '--accent' : '--cool'), weight: 1.5, fillOpacity: n ? .12 : .06 }).addTo(l); add(p, window.L.marker([p.lat, p.lng], { zIndexOffset: n ? 1000 : 500, icon: window.L.divIcon({ className: '', iconSize: [0, 0], html }) }).on('click', () => m.setView([p.lat, p.lng], Math.max(17, m.getZoom()))));
   });
   if (keys !== M.keys && b.length) { M.keys = keys; m.fitBounds(b, { padding: [54, 52], maxZoom: 16, animate: false }); }
-  spread(m);
+  look(); spread(m);
 }
 /* yorliqlar ustma-ust tushmasin: har biri nuqta atrofidagi bo'sh joyga qo'yiladi. Zakaz nomi sig'masa faqat ismlar, u ham sig'masa odam soni qoladi (bossa yaqinlashadi) */
 function spread(m) {
   const box = m.getContainer(), M = box.getBoundingClientRect(), E = $$('.spot', box).slice(0, 40), GAP = 11; if (!E.length || !M.width) return;
   const hit = (a, b) => a.l < b.r + 3 && b.l < a.r + 3 && a.t < b.b + 3 && b.t < a.b + 3, P = E.map(e => { const p = e.getBoundingClientRect(); return { l: p.left - 6, r: p.left + 6, t: p.top - 6, b: p.top + 6 }; });
-  const C = E.map((e, n) => ['full', 'name'].flatMap((size, z) => {
+  const none = E.map(e => e.classList.contains('none')), C = E.map((e, n) => ['full', 'name'].flatMap((size, z) => {
     const x = P[n].l + 6, y = P[n].t + 6, w = e.children[z].offsetWidth, h = e.children[z].offsetHeight, s = w / 2 - 17;
     return [['t', 0], ['b', 0], ['r'], ['l'], ...[s / 2, -s / 2, s, -s].flatMap(v => [['t', v], ['b', v]])].map(([d, dx = 0], k) => {
       const l = d === 'r' ? x + GAP : d === 'l' ? x - GAP - w : x - w / 2 + dx, t = d === 't' ? y - GAP - h : d === 'b' ? y + GAP : y - h / 2, q = { d, dx, size, l, t, r: l + w, b: t + h };
       q.cost = z * .4 + k * .01 + P.reduce((a, p, i) => a + (i !== n && hit(q, p) ? .7 : 0), 0) + (l < M.left + 4 || t < M.top + 4 || q.r > M.right - 4 || q.b > M.bottom - 4 ? 2 : 0); return q;
     });
-  }).filter(q => q.cost < 1).concat({ size: 'mini', cost: 1 }).sort((a, b) => a.cost - b.cost));
+  }).filter(q => q.cost < 1).concat({ size: 'mini', cost: 1 }).map(q => none[n] ? { ...q, cost: q.cost / 3 } : q).sort((a, b) => a.cost - b.cost));
   let best = null, left = 20000;           // joylashuvlarni ko'rib chiqib, eng ko'p yorliq sig'adiganini oladi
   (function next(n, sum, L) {
     if (best && (sum >= best.sum || left-- < 0)) return;
     if (n === C.length) { best = { sum, L }; return; }
     C[n].forEach(q => { if (q.size === 'mini' || !L.some(o => o.size !== 'mini' && hit(o, q))) next(n + 1, sum + q.cost, [...L, q]); });
   })(0, 0, []);
-  E.forEach((e, n) => { const q = best.L[n]; e.className = `spot ${q.size} ${q.d || 't'}`; e.style.setProperty('--dx', (q.dx || 0) + 'px'); });
+  E.forEach((e, n) => { const q = best.L[n]; e.className = `spot ${none[n] ? 'none ' : ''}${q.size} ${q.d || 't'}`; e.style.setProperty('--dx', (q.dx || 0) + 'px'); });
 }
 async function openPicker(opt) {
   PK = { ...opt, g: opt.g ? { ...opt.g } : null };
@@ -1257,31 +1266,83 @@ VIEWS.men = el => {
 let replyTo = null, drawnChat = '', rec = null;
 function msgPatch(chat, m) { return { [`messages/${chat}/${uid('m')}`]: { from: U.key, ts: now(), kind: 'text', text: '', ...m } }; }
 const curChat = () => myChats().find(c => c.peer === V.chat) || myChats()[0];
+const talking = () => view === 'chat' && V.chatOpen;          // yozishma ochiq (ro'yxat emas)
+const hueOf = k => 'c' + [...String(k)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 6;   // har kishining o'z rangi
+const cava = p => p === 'group' ? `<span class="cava grp" aria-hidden="true">${ic('users')}</span>` : ava(p).replace('class="ava"', `class="cava ${hueOf(p)}"`);
+const chatName = p => p === 'group' ? 'Umumiy gruppa' : nameOf(p);
+const chatDay = t => { const d = dkey(t); return d === today() ? hm(t) : d === addDays(today(), -1) ? 'Kecha' : dName(d); };
+const TICK = `<span class="tick">${ic('check')}${ic('clock')}</span>`;
+function chatStatus(p) {
+  if (syncState === 'off') return 'Internet kutilmoqda';
+  if (p === 'group') return isBoss() ? `Boshliq, prorab va ${workersOn().length} ishchi` : 'Hamma shu yerda yozadi';
+  const os = isBoss() && worker(p) && openShift(p); return os ? `<span class="ok">hozir ishda, ${hm(os.shift.in)} dan</span>` : esc((isBoss() && worker(p) || {}).position || 'Shaxsiy yozishma');
+}
+/* suhbatlar ro'yxati: gruppa tepada, qolgani oxirgi xabar bo'yicha */
+function chatList() {
+  const C = myChats().map(c => ({ ...c, l: msgs(c.key).at(-1), u: unread(c.key) })).sort((a, b) => (b.peer === 'group') - (a.peer === 'group') || (b.l ? b.l.ts : 0) - (a.l ? a.l.ts : 0));
+  return C.map(({ peer: p, l, u }) => {
+    const who = l && (l.from === U.key ? 'Siz: ' : p === 'group' ? nameOf(l.from).split(' ')[0] + ': ' : ''), k = l && l.kind !== 'text' && KIND[l.kind];
+    return `<button class="chatrow" data-act="chatTo" data-p="${p}">${isBoss() && p !== 'group' && worker(p) && openShift(p) ? `<span class="on-now">${cava(p)}</span>` : cava(p)}<span class="cr"><span class="cr1"><b class="ellip">${esc(chatName(p))}</b>${l ? `<time class="num">${chatDay(l.ts)}</time>` : ''}</span><span class="cr2"><span class="ellip">${l ? `${who ? `<i>${esc(who)}</i>` : ''}${k ? ic({ image: 'image', video: 'video', audio: 'mic' }[l.kind], 1) + (l.text ? '' : k) : ''}${esc((l.text || '').slice(0, 90))}` : 'Hali xabar yo‘q'}</span>${u ? `<b class="cnt-b">${u > 99 ? '99+' : u}</b>` : ''}</span></span></button>`;
+  }).join('');
+}
+function openChat(p) {
+  V.chat = p; V.chatOpen = true; const k = curChat().key; V.newFrom = unread(k) ? readTs('c_' + k) || 1 : 0; drawnChat = ''; setReply(null);
+  if (!guard) { history.pushState({ g: 1 }, ''); guard = true; }
+  chatMode(); render(true);
+}
+function closeChat() { if (rec) { rec.keep = false; rec.r.stop(); } V.chatOpen = false; setReply(null); inp.blur(); chatMode(); scrollTo(0, 0); render(true); }
+const chatMode = () => document.body.classList.toggle('chatting', talking());
+const waveHtml = m => { const w = /^\d{8,64}$/.test(m.wf || '') ? m.wf : '1'.repeat(32); return `<span class="wave" aria-hidden="true">${[...w].map(x => `<i style="height:${12 + x * 9.7 | 0}%"></i>`).join('')}</span>`; };
+
 VIEWS.chat = () => {
-  const C = myChats(), cur = curChat();
-  const po = $('#chatPeers'), sx = po.scrollLeft;
-  put(po, C.map(c => { const u = c.key === cur.key ? 0 : unread(c.key); return `<button class="peer ${c.key === cur.key ? 'on' : ''}" role="tab" aria-selected="${c.key === cur.key}" data-act="chatTo" data-p="${c.peer}">${c.peer === 'group' ? 'Umumiy gruppa' : esc(nameOf(c.peer))}${u ? `<b class="badge">${u}</b>` : ''}</button>`; }).join('')); po.scrollLeft = sx;
-  const M = msgs(cur.key).slice(-200), log = $('#chatLog'), byId = Object.fromEntries(M.map(m => [m.id, m]));
+  if (!V.chatOpen) return put($('#chatPeers'), chatList());
+  const cur = curChat(), group = cur.key === 'group', M = msgs(cur.key).slice(-200), log = $('#chatLog'), byId = Object.fromEntries(M.map(m => [m.id, m]));
   const near = log.scrollHeight - log.scrollTop - log.clientHeight < 160, switched = drawnChat !== cur.key, last = log._last || 0;
-  let day = ''; const items = [];
-  M.forEach(m => {
-    const d = dkey(m.ts); if (d !== day) items.push({ k: 'd' + d, html: `<div class="day-sep">${d === today() ? 'Bugun' : dName(d)}</div>` }); day = d;
-    const me = m.from === U.key, q = m.reply;
-    items.push({ k: m.id, html: `<div class="msg ${me ? 'me' : ''}">${!me && cur.key === 'group' ? `<div class="who">${esc(nameOf(m.from))}</div>` : ''}${m.report ? `<div class="rep-tag">${ic('badge-check', 1)}Atchot: ${esc(m.report)}</div>` : ''}${q ? `<div class="quote"><b>${esc(nameOf(q.from))}</b><br><span class="ellip" style="display:block">${esc((byId[q.id] || q).text || KIND[q.kind] || '')}</span></div>` : ''}${mediaHtml(m)}${m.text ? `<div class="break">${esc(m.text)}</div>` : ''}<div class="meta"><span class="num">${hm(m.ts)}</span><button data-act="reply" data-id="${m.id}" aria-label="Javob berish">${ic('reply', 1)}</button>${me || U.role === 'admin' ? `<button data-act="delMsg" data-id="${m.id}" aria-label="Xabarni o‘chirish">${ic('trash-2', 1)}</button>` : ''}</div></div>` });
+  let day = '', sep = false; const items = [], cls = {};
+  M.forEach((m, n) => {
+    const d = dkey(m.ts), p = M[n - 1], q = M[n + 1], me = m.from === U.key, near2 = (a, b) => a && b && a.from === b.from && dkey(a.ts) === dkey(b.ts) && b.ts - a.ts < 6e5;
+    if (d !== day) items.push({ k: 'd' + d, html: `<div class="day-sep"><span>${d === today() ? 'Bugun' : d === addDays(today(), -1) ? 'Kecha' : dName(d)}</span></div>` }); day = d;
+    const cut = V.newFrom && !sep && !me && m.ts > V.newFrom; if (cut) { sep = true; items.push({ k: 'yangi', html: '<div class="new-sep">Yangi xabarlar</div>' }); }
+    const r = m.reply, R0 = r && (byId[r.id] || r), meta = `<span class="meta"><span class="num">${hm(m.ts)}</span>${me ? TICK : ''}</span>`, pic = m.media && m.kind !== 'audio';
+    cls[m.id] = `mrow${me ? ' me' : ''}${near2(p, m) && !cut ? '' : ' a'}${near2(m, q) ? '' : ' z'}`;
+    items.push({ k: m.id, html: `<div class="mrow">${group && !me ? cava(m.from) : ''}<div class="msg${pic ? ' pic' : ''}${pic && !m.text ? ' bare' : ''}" tabindex="0" data-act="msgMenu" data-id="${m.id}">${group && !me ? `<div class="who ${hueOf(m.from)}">${esc(nameOf(m.from))}</div>` : ''}${m.report ? `<div class="rep-tag">${ic('badge-check', 1)}<span>Atchot: ${esc(m.report)}</span></div>` : ''}${r ? `<button class="quote" data-act="toMsg" data-id="${esc(r.id)}"><b>${esc(nameOf(r.from))}</b><span class="ellip">${esc(R0.text || KIND[r.kind] || '')}</span></button>` : ''}${mediaHtml(m)}${m.text ? `<div class="tx break">${esc(m.text)}${meta}</div>` : meta}</div></div>` });
   });
-  if (!items.length) items.push({ k: 'none', html: `<div class="empty" style="margin:auto">${ic('message-circle')}<b>Xabar yo‘q</b>Birinchi bo‘lib yozing.</div>` });
+  if (!items.length) items.push({ k: 'none', html: `<div class="hello">${cava(cur.peer)}<b>Hali xabar yo‘q</b><span>Birinchi bo‘lib yozing</span></div>` });
   if (switched) log.innerHTML = '';
   putList(log, items);
-  if (!switched) M.filter(m => m.ts > last).forEach(m => { const n = $(`[data-k="${m.id}"]`, log); if (n) n.classList.add('new'); });
-  log._last = M.length ? M[M.length - 1].ts : 0; drawnChat = cur.key;
-  if (switched || near) scrollChat(true);
+  [...log.children].forEach(n => { const c = cls[n.dataset.k]; if (c) n.className = c + (!switched && byId[n.dataset.k].ts > last || n.classList.contains('new') ? ' new' : ''); });
+  log._last = M.length ? M[M.length - 1].ts : 0; drawnChat = cur.key; markWait();
+  if (switched || near || M.length && M[M.length - 1].from === U.key && log._last > last) scrollChat(switched && sep);
   if (!document.hidden && unread(cur.key)) commit({ [`reads/${U.key}/c_${cur.key}`]: now() });
 };
+/* hali bazaga yetmagan xabarda soat, yetganida belgi turadi */
+function markWait() { const w = new Set(outbox.flatMap(o => Object.keys(o.p)).map(k => k.split('/').pop())); $$('#chatLog .mrow.me').forEach(n => n.classList.toggle('wait', w.has(n.dataset.k))); }
+/* yengil menyu: xabar ustida yoki qisqich tugmasida */
+function popMenu(at, items) {
+  const pop = $('#pop'), b = pop.firstElementChild, r = at.getBoundingClientRect(); b.innerHTML = items.map(([act, icon, t, d, c]) => `<button class="${c || ''}" data-act="${act}" ${d}>${ic(icon)}<span>${t}</span></button>`).join(''); pop.hidden = false;
+  const w = b.offsetWidth, h = b.offsetHeight, H = vv ? vv.height : innerHeight, up = r.bottom + 8 + h > H - 8, x = Math.max(10, Math.min(innerWidth - w - 10, r.left + r.width / 2 > innerWidth / 2 ? r.right - w : r.left)), y = up ? Math.max(10, r.top - 8 - h) : r.bottom + 8;
+  b.style.cssText = `left:${x}px;top:${Math.min(y, H - h - 10)}px;transform-origin:${r.left + r.width / 2 > innerWidth / 2 ? 'right' : 'left'} ${up ? 'bottom' : 'top'}`;
+}
+$('#pop').addEventListener('click', () => { $('#pop').hidden = true; $$('.mrow.sel').forEach(x => x.classList.remove('sel')); });
+{
+  const log = $('#chatLog'); let s = null;                    // chapga surib javob berish
+  log.addEventListener('scroll', () => { $('#toEnd').classList.toggle('show', log.scrollHeight - log.scrollTop - log.clientHeight > 260); }, { passive: true });
+  log.addEventListener('contextmenu', e => { const m = e.target.closest('.msg'); if (m && matchMedia('(pointer:coarse)').matches) { e.preventDefault(); A.msgMenu(m.dataset, m); } });
+  log.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.classList.contains('msg')) A.msgMenu(e.target.dataset, e.target); });
+  log.addEventListener('pointerdown', e => { const r = e.target.closest('.mrow'); s = r && e.pointerType !== 'mouse' ? { r, x: e.clientX, y: e.clientY, d: 0, on: false } : null; });
+  log.addEventListener('pointermove', e => {
+    if (!s) return; const dx = e.clientX - s.x, dy = e.clientY - s.y;
+    if (!s.on) { if (Math.abs(dy) > 10) { s = null; return; } if (dx > -12) return; s.on = true; s.r.classList.add('drag'); }
+    const d = Math.min(0, Math.max(-72, dx + 12)); if (s.d > -46 && d <= -46) navigator.vibrate && navigator.vibrate(8); s.d = d; s.r.style.setProperty('--sw', d + 'px'); s.r.classList.toggle('arm', d <= -46);
+  });
+  const end = () => { if (!s) return; const { r, on, d } = s; s = null; if (!on) return; r.classList.remove('drag', 'arm'); r.style.removeProperty('--sw'); const stop = c => { c.stopPropagation(); c.preventDefault(); }; log.addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => log.removeEventListener('click', stop, true), 60); if (d <= -46) A.reply({ id: r.dataset.k }); };
+  log.addEventListener('pointerup', end); log.addEventListener('pointercancel', end);
+}
 const KIND = { image: 'Rasm', video: 'Video', audio: 'Ovozli xabar' };
-function scrollChat() { const l = $('#chatLog'); requestAnimationFrame(() => { l.scrollTop = l.scrollHeight; }); }
+function scrollChat(toNew) { const l = $('#chatLog'); requestAnimationFrame(() => { const n = toNew === true && $('.new-sep', l); l.scrollTop = n ? n.offsetTop - l.offsetTop - 70 : l.scrollHeight; }); }
 function setReply(m) {
   replyTo = m; const b = $('#replyBar'); b.hidden = !m;
-  if (m) { b.innerHTML = `<div class="quote"><b>${esc(nameOf(m.from))}</b><br><span class="ellip" style="display:block">${esc(m.text || KIND[m.kind])}</span></div><button class="ibtn" data-act="noReply" aria-label="Javobni bekor qilish">${ic('x')}</button>`; $('#chatInput').focus(); }
+  if (m) { b.innerHTML = `${ic('reply')}<div class="grow"><b>${esc(nameOf(m.from))}</b><span class="ellip">${esc(m.text || KIND[m.kind])}</span></div><button class="ibtn" data-act="noReply" aria-label="Javobni bekor qilish">${ic('x')}</button>`; $('#chatInput').focus(); }
 }
 const replyRef = () => replyTo ? { id: replyTo.id, from: replyTo.from, text: (replyTo.text || '').slice(0, 120), kind: replyTo.kind } : null;
 const inp = $('#chatInput');
@@ -1307,11 +1368,11 @@ let player = null;
 async function playVoice(d, btn) {
   if (player && player.btn === btn) { player.a.paused ? player.a.play() : player.a.pause(); return; }
   if (player) player.a.pause();
-  const bar = btn.parentElement.querySelector('.bar i'), icon = p => { btn.innerHTML = ic(p ? 'pause' : 'play'); };
+  const bars = $$('.wave i', btn.parentElement), prog = p => bars.forEach((x, n) => x.classList.toggle('on', n < p * bars.length)), icon = p => { btn.innerHTML = ic(p ? 'pause' : 'play'); };
   try {
     const a = new Audio(await mediaUrl(d.id)); player = { a, btn };
-    a.ontimeupdate = () => { if (isFinite(a.duration)) bar.style.width = a.currentTime / a.duration * 100 + '%'; };
-    a.onplay = () => icon(true); a.onpause = () => icon(false); a.onended = () => { icon(false); bar.style.width = '0'; player = null; };
+    a.ontimeupdate = () => { if (isFinite(a.duration)) prog(a.currentTime / a.duration); };
+    a.onplay = () => icon(true); a.onpause = () => icon(false); a.onended = () => { icon(false); prog(0); player = null; };
     await a.play();
   } catch { toast('Ovozli xabar ochilmadi', 'err'); player = null; }
 }
@@ -1360,7 +1421,7 @@ function manualCalc() { const E = $('#manualForm').elements; if (!E.in.value || 
 async function dropMedia(id) { if (!id) return; const used = [...list(S.reports), ...chatNodes(R).flatMap(x => list(x[1]))].some(m => m.media === id); if (used) return; idbDo('readwrite', s => s.delete(id)); try { await db(`samrafMedia/${id}`, { method: 'DELETE' }); } catch { /* keyin tozalanadi */ } }
 
 const A = {
-  go: d => go(d.v), back: () => goBack(), closeSheet: () => closeSheet(),
+  go: d => go(d.v), back: () => talking() ? closeChat() : goBack(), closeSheet: () => closeSheet(),
   confirmNo: () => closeSheet('sh-confirm'), confirmYes: () => { const f = confirmFn; confirmFn = null; closeSheet('sh-confirm'); f && f(); },
   togglePass: (d, b) => { const i = $('#passInput'), s = i.type === 'password'; i.type = s ? 'text' : 'password'; b.innerHTML = ic(s ? 'eye-off' : 'eye'); },
   logout: async () => { if (outbox.length) await Promise.race([flush(), sleep(4000)]); ask(outbox.length ? `Internet yo‘q: ${outbox.length} ta yozuv hali yuborilmagan. Chiqsangiz, ular o‘chadi.` : 'Ilovadan chiqasizmi?', 'Chiqish', logout); },
@@ -1379,6 +1440,7 @@ const A = {
   pickOrderGps: () => openPicker({ title: 'Zakaz joyi', g: orderGps, save: g => { orderGps = g; showOrderGps(); } }),
   pickerHere: async (d, b) => { b.classList.add('busy'); try { const g = await getPos(); setPick(g.lat, g.lng, true); toast(`Joy aniqlandi (${g.acc} m aniqlikda)`); } catch (e) { toast(gpsErr(e), 'err'); } b.classList.remove('busy'); },
   pickerSave: () => { if (!PK.g) return toast('Avval xaritadan joyni belgilang', 'err'); const g = { lat: PK.g.lat, lng: PK.g.lng, radius: +$('#pickerRadius').value }, s = PK.save; closeSheet('sh-picker'); s(g); },
+  placeGo: d => { lookAt = [+d.lat, +d.lng]; go('xarita'); },
   flyTo: d => { const M = MAPS.liveMap; if (M) { M.m.setView([+d.lat, +d.lng], 17); $('#liveMap').scrollIntoView({ block: 'center', behavior: 'smooth' }); } },
   /* zakaz */
   newOrder: () => orderForm(), editOrder: d => orderForm(d.id), openOrder: d => orderSheet(d.id), orderTab: d => { V.orderTab = d.v; render(true); },
@@ -1443,8 +1505,16 @@ const A = {
   checkIn, checkOut, wMonth: d => { V.wYm = addMonth(V.wYm, +d.n); V.wDate = V.wYm === today().slice(0, 7) ? today() : V.wYm + '-01'; render(true); }, wDay: d => { V.wDate = d.d; render(true); },
   stillWorking: () => { local.snooze = Date.now() + 36e5; lsSet(LS_LOCAL, local); $('#banner').hidden = true; },
   /* chat */
-  chatTo: d => { V.chat = d.p; setReply(null); render(true); },
-  sendText: () => { const t = inp.value.trim(); if (!t) return; const r = replyRef(); inp.value = ''; sizeInput(); setReply(null); commit(msgPatch(curChat().key, { text: t.slice(0, 4000), ...(r ? { reply: r } : {}) })); render(true); scrollChat(); },
+  chatTo: d => openChat(d.p), popClose: () => {}, toEnd: () => { const l = $('#chatLog'); l.scrollTo({ top: l.scrollHeight, behavior: 'smooth' }); },
+  attach: (d, b) => popMenu(b, [['pickMedia', 'image', 'Rasm', 'data-kind="image"'], ['pickMedia', 'video', 'Video', 'data-kind="video"']]),
+  msgMenu: (d, b) => {
+    if (String(getSelection()) || !$('#pop').hidden) return; const m = (S.messages[curChat().key] || {})[d.id]; if (!m) return;
+    b.closest('.mrow').classList.add('sel');
+    popMenu(b, [['reply', 'reply', 'Javob berish', `data-id="${d.id}"`], ...(m.text ? [['copyMsg', 'copy', 'Nusxa olish', `data-id="${d.id}"`]] : []), ...(m.from === U.key || U.role === 'admin' ? [['delMsg', 'trash-2', 'O‘chirish', `data-id="${d.id}"`, 'bad']] : [])]);
+  },
+  copyMsg: async d => { try { await navigator.clipboard.writeText(S.messages[curChat().key][d.id].text); toast('Nusxa olindi'); } catch { toast('Nusxa olinmadi', 'err'); } },
+  toMsg: d => { const n = $(`#chatLog [data-k="${CSS.escape(d.id)}"]`); if (!n) return toast('Bu xabar o‘chirilgan', 'err'); n.scrollIntoView({ block: 'center', behavior: 'smooth' }); n.classList.remove('flash'); void n.offsetWidth; n.classList.add('flash'); },
+  sendText: () => { const t = inp.value.trim(); if (!t) return; const r = replyRef(); inp.value = ''; sizeInput(); setReply(null); commit(msgPatch(curChat().key, { text: t.slice(0, 4000), ...(r ? { reply: r } : {}) })); render(true); scrollChat(); inp.focus(); },
   reply: d => setReply({ ...S.messages[curChat().key][d.id], id: d.id }), noReply: () => setReply(null),
   delMsg: d => ask('Xabar hammada o‘chirilsinmi?', 'O‘chirish', () => { const c = curChat().key, m = (S.messages[c] || {})[d.id]; commit({ [`messages/${c}/${d.id}`]: null }); if (m) dropMedia(m.media); }),
   pickMedia: d => pickMedia(d.kind, { type: 'chat', chat: curChat().key, reply: replyRef() }),
@@ -1583,7 +1653,7 @@ function logout() {
 /* ---------- liquid glass dock ---------- */
 let dockSig = '';
 function drawDock() {
-  const T = tabs(), pend = isBoss() ? list(S.requests).filter(r => r.status === 'pending').length : 0, chat = myChats().reduce((s, c) => s + (view === 'chat' && c.key === curChat().key ? 0 : unread(c.key)), 0);
+  const T = tabs(), pend = isBoss() ? list(S.requests).filter(r => r.status === 'pending').length : 0, chat = myChats().reduce((s, c) => s + (talking() && c.key === curChat().key ? 0 : unread(c.key)), 0);
   const act = Math.max(0, T.findIndex(t => t.id === view)), idx = T.some(t => t.id === view) ? act : T.length - 1, cnt = { chat, menyu: canMoney() ? pend : 0, zayavka: pend };
   const sig = JSON.stringify([T.map(t => t.id), idx, cnt]); if (sig === dockSig && $('#dockItems').children.length) return; dockSig = sig;
   $('#dock').style.setProperty('--n', T.length); $('#dock').style.setProperty('--p', idx);
@@ -1619,7 +1689,7 @@ let rsT = 0; addEventListener('resize', () => { clearTimeout(rsT); rsT = setTime
 /* ---------- bildirishnomalar ---------- */
 async function sysNote(title, body, v) { if (!('Notification' in window) || Notification.permission !== 'granted') return; try { const r = await navigator.serviceWorker.ready; r.showNotification(title, { body, icon: 'icon-192.png', badge: 'icon-192.png', tag: 'samraf-' + (v || 'x'), renotify: true, vibrate: [90, 50, 90], data: { view: v || '' } }); } catch { /* qo'llanmaydi */ } }
 function incoming() {
-  const N = myNotes().filter(n => n.ts > (local.notif || 0)), M = myChats().flatMap(c => msgs(c.key).filter(m => m.from !== U.key && !m.report && m.ts > (local.msg || 0)).map(m => ({ ...m, chat: c }))).filter(m => document.hidden || !(view === 'chat' && curChat().key === m.chat.key));
+  const N = myNotes().filter(n => n.ts > (local.notif || 0)), M = myChats().flatMap(c => msgs(c.key).filter(m => m.from !== U.key && !m.report && m.ts > (local.msg || 0)).map(m => ({ ...m, chat: c }))).filter(m => document.hidden || !(talking() && curChat().key === m.chat.key));
   local.notif = Math.max(local.notif || 0, ...N.map(n => n.ts)); local.msg = Math.max(local.msg || 0, ...myChats().flatMap(c => msgs(c.key).map(m => m.ts))); lsSet(LS_LOCAL, local);
   const all = [...N.map(n => ({ ts: n.ts, t: n.text, v: n.view, h: 'SamRaf Davomat' })), ...M.map(m => ({ ts: m.ts, t: `${nameOf(m.from)}: ${m.text || KIND[m.kind]}`, v: 'chat', h: m.chat.peer === 'group' ? 'Umumiy gruppa' : 'Yangi xabar' }))].sort((a, b) => a.ts - b.ts);
   if (!all.length) return; const l = all[all.length - 1];
@@ -1664,7 +1734,7 @@ addEventListener('online', () => { flush(); openStream(); }); addEventListener('
 
 /* ---------- klaviatura ochilganda dock yashirinadi ---------- */
 const vv = window.visualViewport; let fullH = innerHeight;
-function kb() { const h = vv ? vv.height : innerHeight; fullH = Math.max(fullH, h); document.documentElement.style.setProperty('--vvh', h + 'px'); const on = fullH - h > 140 && /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName); document.body.classList.toggle('kb', on); if (view === 'chat') { if (vv && on) scrollTo(0, 0); scrollChat(); } }
+function kb() { const h = vv ? vv.height : innerHeight; fullH = Math.max(fullH, h); document.documentElement.style.setProperty('--vvh', h + 'px'); const on = fullH - h > 140 && /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName); document.body.classList.toggle('kb', on); if (U && talking()) { if (vv && on) scrollTo(0, 0); scrollChat(); } }
 if (vv) { vv.addEventListener('resize', kb); vv.addEventListener('scroll', () => { if (view === 'chat' && document.body.classList.contains('kb')) scrollTo(0, 0); }); } addEventListener('orientationchange', () => { fullH = 0; setTimeout(kb, 400); }); kb();
 
 let installEv = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; });

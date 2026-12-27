@@ -41,6 +41,8 @@
 <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 19v3" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><rect x="9" y="2" width="6" height="13" rx="3" /></symbol>
 <symbol id="i-send" viewBox="0 0 24 24"><path d="M10.03 15.76a3 3 0 0 0-1.8-1.8l-5.71-2.08a1 1 0 0 1 .1-1.8l17-7a1 1 0 0 1 1.3 1.3l-7 17a1 1 0 0 1-1.86-.04z" /><path d="M20.7 3.3 9.34 14.66" /></symbol>
 <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></symbol>
+<symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" /></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" /></symbol>
 <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6" /></symbol>
 <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></symbol>
@@ -114,6 +116,7 @@
 <div id="app" hidden>
   <header class="top">
     <button id="backBtn" class="ibtn" data-act="back" aria-label="Orqaga" hidden><svg class="ic"><use href="#i-chevron-left"/></svg></button>
+    <span id="topAva"></span>
     <div class="top-t">
       <h1 id="topTitle">SamRaf</h1>
       <p id="topSub" class="mut small"></p>
@@ -129,8 +132,9 @@
     <section class="view" id="v-davomat">
       <div id="davTop"></div>
       <div class="card mapcard" id="homeMapCard" hidden>
-        <div class="row"><div class="grow"><h3>Kim qaysi zakazda</h3><p class="mut small" id="homeNote"></p></div><button class="btn mini" data-act="go" data-v="xarita"><svg class="ic s"><use href="#i-map"/></svg><span>Katta karta</span></button></div>
+        <div class="row"><div class="grow"><h3>Kim qayerda ishlayapti</h3></div><button class="btn mini" data-act="go" data-v="xarita"><svg class="ic s"><use href="#i-map"/></svg><span>Katta karta</span></button></div>
         <div id="homeMap" class="map"></div>
+        <div id="homePlaces" class="list"></div>
       </div>
       <div id="davMid"></div>
       <div id="davList"></div>
@@ -159,15 +163,17 @@
 
     <!-- UMUMIY: CHAT -->
     <section class="view chat-view" id="v-chat">
-      <div id="chatPeers" class="peers" role="tablist"></div>
+      <div id="chatPeers" class="chats"></div>
       <div id="chatLog" class="chat-log" aria-live="polite"></div>
-      <div class="composer glass" id="composer">
+      <button class="to-end" id="toEnd" data-act="toEnd" aria-label="Oxirgi xabarga"><svg class="ic"><use href="#i-chevron-right"/></svg></button>
+      <div class="composer" id="composer">
         <div id="replyBar" class="reply-bar" hidden></div>
         <div class="composer-row" id="composerRow">
-          <button class="ibtn" data-act="pickMedia" data-kind="image" aria-label="Rasm yuborish"><svg class="ic"><use href="#i-camera"/></svg></button>
-          <button class="ibtn" data-act="pickMedia" data-kind="video" aria-label="Video yuborish"><svg class="ic"><use href="#i-video"/></svg></button>
-          <textarea id="chatInput" rows="1" placeholder="Xabar yozing" aria-label="Xabar"></textarea>
-          <button class="ibtn" id="micBtn" data-act="recStart" aria-label="Ovozli xabar"><svg class="ic"><use href="#i-mic"/></svg></button>
+          <div class="field-pill">
+            <textarea id="chatInput" rows="1" placeholder="Xabar yozing" aria-label="Xabar"></textarea>
+            <button class="ibtn" data-act="attach" aria-label="Rasm yoki video yuborish"><svg class="ic"><use href="#i-paperclip"/></svg></button>
+          </div>
+          <button class="ibtn send" id="micBtn" data-act="recStart" aria-label="Ovozli xabar"><svg class="ic"><use href="#i-mic"/></svg></button>
           <button class="ibtn send" id="sendBtn" data-act="sendText" aria-label="Jo‘natish" hidden><svg class="ic"><use href="#i-send"/></svg></button>
         </div>
         <div class="composer-row rec" id="recRow" hidden>
@@ -445,6 +451,7 @@
   </div></div>
 </div>
 
+<div id="pop" class="pop-bg" data-act="popClose" hidden><div class="pop" role="menu"></div></div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <input type="file" id="fileInput" hidden>
 
