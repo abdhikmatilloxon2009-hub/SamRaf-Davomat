@@ -126,7 +126,16 @@
 
   <main id="main">
     <!-- BOSHLIQ / PRORAB -->
-    <section class="view" id="v-davomat"></section>
+    <section class="view" id="v-davomat">
+      <div id="davTop"></div>
+      <div class="card mapcard" id="homeMapCard" hidden>
+        <div class="row"><div class="grow"><h3>Kim qaysi zakazda</h3><p class="mut small" id="homeNote"></p></div><button class="btn mini" data-act="go" data-v="xarita"><svg class="ic s"><use href="#i-map"/></svg><span>Katta karta</span></button></div>
+        <div id="homeMap" class="map"></div>
+      </div>
+      <div id="davMid"></div>
+      <div id="davList"></div>
+    </section>
+    <section class="view" id="v-kunlar"></section>
     <section class="view" id="v-zakaz"></section>
     <section class="view" id="v-kassa"></section>
     <section class="view" id="v-menyu"></section>

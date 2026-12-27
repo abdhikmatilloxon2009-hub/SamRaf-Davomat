@@ -711,7 +711,7 @@ function closeSheet(id) {
 addEventListener('popstate', () => {
   guard = false;
   if (openSheets().length) { closeSheet(); if (openSheets().length) { history.pushState({ g: 1 }, ''); guard = true; } }
-  else if (U && !tabs().some(t => t.id === view)) go(tabs()[tabs().length - 1].id);
+  else if (U && !tabs().some(t => t.id === view)) goBack();
 });
 addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 $('#sheets').addEventListener('click', e => { if (e.target.classList.contains('sheet') && !e.target.classList.contains('center') && e.target.id !== 'sh-preview' && !$('form.panel', e.target)) closeSheet(e.target.id); });
@@ -741,19 +741,19 @@ function ask(text, yes, fn) { $('#confirmText').textContent = text; $('#confirmY
 function put(el, html) { if (el._h === html) return; el._h = html; el.innerHTML = html; hydrate(el); }
 
 /* ---------- bo'limlar ---------- */
-const TITLES = { davomat: 'Davomat', zakaz: 'Zakazlar', kassa: 'Kassa va hisob', menyu: 'Menyu', xarita: 'Manzil va GPS', qolda: 'Qo‘lda davomat', zayavka: 'Zayavkalar', atchot: 'Atchotlar', instrument: 'Instrumentlar', ombor: 'Ombor', ishchilar: 'Ishchilar', sozlama: 'Sozlamalar', chat: 'Chat', bugun: '', kalendar: 'Kalendarim', ishlar: 'Ishlarim', men: 'Hisobim' };
+const TITLES = { davomat: 'Davomat', kunlar: 'Davomat kalendari', zakaz: 'Zakazlar', kassa: 'Kassa va hisob', menyu: 'Menyu', xarita: 'Manzil va GPS', qolda: 'Qo‘lda davomat', zayavka: 'Zayavkalar', atchot: 'Atchotlar', instrument: 'Instrumentlar', ombor: 'Ombor', ishchilar: 'Ishchilar', sozlama: 'Sozlamalar', chat: 'Chat', bugun: '', kalendar: 'Kalendarim', ishlar: 'Ishlarim', men: 'Hisobim' };
 const V = { date: today(), ym: today().slice(0, 7), kYm: today().slice(0, 7), wYm: today().slice(0, 7), wDate: today(), orderTab: 'live', reqTab: 'pending', chat: 'group' };
 const tabs = () => isBoss()
-  ? [{ id: 'davomat', t: 'Davomat', i: 'calendar-days' }, { id: 'zakaz', t: 'Zakazlar', i: 'clipboard-list' }, { id: 'chat', t: 'Chat', i: 'message-circle' }, canMoney() ? { id: 'kassa', t: 'Kassa', i: 'wallet' } : { id: 'zayavka', t: 'Zayavka', i: 'inbox' }, { id: 'menyu', t: 'Menyu', i: 'layout-grid' }]
+  ? [{ id: 'davomat', t: 'Davomat', i: 'users' }, { id: 'zakaz', t: 'Zakazlar', i: 'clipboard-list' }, { id: 'chat', t: 'Chat', i: 'message-circle' }, canMoney() ? { id: 'kassa', t: 'Kassa', i: 'wallet' } : { id: 'zayavka', t: 'Zayavka', i: 'inbox' }, { id: 'menyu', t: 'Menyu', i: 'layout-grid' }]
   : [{ id: 'bugun', t: 'Bugun', i: 'hammer' }, { id: 'kalendar', t: 'Kalendar', i: 'calendar-days' }, { id: 'ishlar', t: 'Ishlar', i: 'clipboard-list' }, { id: 'chat', t: 'Chat', i: 'message-circle' }, { id: 'men', t: 'Hisobim', i: 'wallet' }];
 
-let enterT = 0;
+let enterT = 0, lastTab = '';           // lastTab: orqaga bosilganda qaytiladigan asosiy oyna
 addEventListener('scroll', () => document.body.classList.toggle('sc', scrollY > 6), { passive: true });
 function go(id) {
   if (!TITLES.hasOwnProperty(id)) return;
   const same = view === id, T = tabs(), from = T.findIndex(t => t.id === view), to = T.findIndex(t => t.id === id);
   document.documentElement.style.setProperty('--dir', !view ? 0 : from < 0 ? -1 : to < 0 ? 1 : Math.sign(to - from));
-  view = id;
+  view = id; if (to >= 0) lastTab = id;
   $$('.view').forEach(v => { const on = v.id === 'v-' + id; v.classList.toggle('on', on); v.classList.toggle('enter', on && !same); });
   clearTimeout(enterT); enterT = setTimeout(() => $$('.view.enter').forEach(v => v.classList.remove('enter')), 1400);
   document.body.classList.toggle('chatting', id === 'chat');
@@ -766,6 +766,7 @@ function go(id) {
   render(true);
   if (id === 'chat') scrollChat(true);
 }
+const goBack = () => go(tabs().some(t => t.id === lastTab) ? lastTab : tabs()[0].id);
 let rq = 0;
 function render(nowFlag) { if (nowFlag === true) { cancelAnimationFrame(rq); rq = 0; return draw(); } if (!rq) rq = requestAnimationFrame(() => { rq = 0; draw(); }); }
 function draw() {
@@ -800,39 +801,61 @@ const VIEWS = {};
 const planOf = (d, w) => ((S.plans || {})[d] || {})[w];
 const shiftText = i => i.shifts.map(s => `${hm(s.in)}–${s.out ? hm(s.out) : i.open === s ? 'hozir' : '?'}`).join(', ');
 
-VIEWS.davomat = el => {
-  const ws = workersOn(), t = today(), d = V.date, ym = V.ym;
+/* Ishchi hozir qayerda va qaysi zakazda: avval GPS turgan obyektning zakazi, sexda bo'lsa unga biriktirilgan zakazlar */
+function whereIs(w, os = openShift(w)) {
+  if (!os) return null;
+  const l = (S.locations || {})[w], c = os.shift.gpsIn, g = l && l.lat && l.ts >= os.shift.in - 6e4 ? l : c && c.lat ? { ...c, ts: os.shift.in } : null;
+  const n = g && nearest(g, w), at = n && n.d <= (n.radius || 150) + 100 ? n : null;   // GPS xatosi uchun 100 m qo'shimcha
+  const mine = orders().filter(o => isLive(o) && (o.workers || {})[w]), run = mine.filter(o => o.status === 'progress'), rest = mine.filter(o => o.status !== 'ready');
+  return { w, g, at, jobs: at && at.orderId ? mine.filter(o => o.id === at.orderId) : run.length ? run : rest.length ? rest : mine, place: at ? at.name : g ? 'Ish joyidan tashqarida' : os.shift.place || '' };
+}
+const jobText = h => h.jobs.map(o => o.title).join(', ') || 'Zakaz biriktirilmagan';
+
+/* tanlangan kunning ishchilar ro'yxati. now: bosh sahifada, ishlab turganlarning zakazi ham yoziladi */
+function dayList(d, live) {
+  const t = today(), shown = list(S.workers).filter(w => !w.deleted || dayInfo(d, w.id).rec), row = w => {
+    const os = live ? openShift(w.id) : null, k = os ? os.date : d, i = dayInfo(k, w.id), p = planOf(d, w.id), has = i.shifts.length || i.manual, h = whereIs(w.id, os);
+    const st = p ? (p.v === 'yes' ? '<span class="tag b">Chiqaman</span>' : '<span class="tag r">Chiqmayman</span>') : d < t ? '<span class="tag">Kelmagan</span>' : '<span class="tag">Javob yo‘q</span>';
+    const sub = h ? `<div class="job ${h.jobs.length ? '' : 'none'}">${ic('hammer', 's')}<span>${esc(jobText(h))}</span></div><div class="mut small">${esc([h.jobs.length === 1 && h.place === h.jobs[0].title ? 'Obyektda' : h.place, hm(os.shift.in) + ' dan'].filter(Boolean).join(', '))}</div>` : `<div class="mut small">${i.shifts.length ? `<span class="num">${shiftText(i)}</span>` : p && p.reason ? esc(p.reason) : esc(w.position || 'Ishchi')}</div>`;
+    return { n: h ? 0 : 1, html: `<button class="li" data-act="openDay" data-w="${w.id}" data-d="${k}">${dial(w.id, i.hours, !!i.open)}<div class="grow"><div class="t ellip">${esc(w.name)}</div>${sub}${i.missing ? '<div class="warn small">Ketish belgilanmagan</div>' : ''}</div>${has ? `<div class="stv-b">${i.stavka} kun<small>${hText(i.hours)}${i.manual ? ', qo‘lda' : ''}</small></div>` : st}</button>` };
+  };
+  const under = shown.filter(w => { const i = dayInfo(d, w.id); return i.shifts.length && !i.open && i.hours < 2 && i.stavka > 0; });
+  const rows = shown.sort((a, b) => a.name.localeCompare(b.name)).map(row).sort((a, b) => a.n - b.n).map(r => r.html).join('');
+  return `${under.length ? `<button class="btn" data-act="zeroUnder" data-d="${d}">2 soatga yetmaganlarni 0 kun qilish (${under.length})</button>` : ''}
+    ${rows ? `<div class="card list" style="--in-l:80px">${rows}</div>` : empty('users', 'Hali ishchi yo‘q', 'Birinchi ishchini qo‘shing, login va paroli tayyor bo‘ladi.', '<button class="btn hot" data-act="newWorker">Ishchi qo‘shish</button>')}`;
+}
+
+VIEWS.davomat = () => {
+  const ws = workersOn(), t = today();
   const crew = ws.map(w => { const os = openShift(w.id); return { w, os, i: dayInfo(os ? os.date : t, w.id), p: planOf(t, w.id) }; }).sort((a, b) => !!b.os - !!a.os || b.i.hours - a.i.hours);
   const inNow = crew.filter(c => c.os).length, came = ws.filter(w => dayInfo(t, w.id).shifts.length).length;
   const pend = list(S.requests).filter(r => r.status === 'pending').length;
   const mate = ({ w, os, i, p }) => { const st = os ? `${hm(os.shift.in)} dan` : i.shifts.length || i.manual ? `${i.stavka} kun` : p ? (p.v === 'yes' ? 'chiqadi' : '<span class="bad">chiqmaydi</span>') : 'kelmagan'; return `<button class="mate ${os || i.shifts.length ? '' : 'off'}" data-act="openNow" data-w="${w.id}" data-d="${os ? os.date : t}">${dial(w.id, i.hours, !!os)}<b class="ellip">${esc(w.name.split(' ')[0])}</b><small>${st}</small></button>`; };
-  let cells = '';
-  for (let n = 1; n <= daysIn(ym); n++) {
-    const k = `${ym}-${pad(n)}`, c = Object.keys((S.attendance || {})[k] || {}).filter(w => { const i = dayInfo(k, w); return i.shifts.length || i.stavka > 0; }).length, q = c / (ws.length || 1);
-    cells += `<button data-act="calDay" data-d="${k}" class="${c ? (q >= 1 ? 'k3' : 'k1') : ''} ${wday(k) === 0 ? 'sun' : ''} ${k > t ? 'fut' : ''} ${k === t ? 'today' : ''} ${k === d ? 'sel' : ''}" aria-label="${dName(k)}, ${c} ishchi">${n}<small>${c || ''}</small></button>`;
-  }
-  const shown = list(S.workers).filter(w => !w.deleted || dayInfo(d, w.id).rec).sort((a, b) => a.name.localeCompare(b.name));
-  const under = shown.filter(w => { const i = dayInfo(d, w.id); return i.shifts.length && !i.open && i.hours < 2 && i.stavka > 0; });
-  const rows = shown.map(w => {
-    const i = dayInfo(d, w.id), p = planOf(d, w.id), past = d < t, has = i.shifts.length || i.manual;
-    const st = p ? (p.v === 'yes' ? '<span class="tag b">Chiqaman</span>' : '<span class="tag r">Chiqmayman</span>') : past ? '<span class="tag">Kelmagan</span>' : '<span class="tag">Javob yo‘q</span>';
-    return `<button class="li" data-act="openDay" data-w="${w.id}" data-d="${d}">${dial(w.id, i.hours, !!i.open)}<div class="grow"><div class="t ellip">${esc(w.name)}</div><div class="mut small">${i.shifts.length ? `<span class="num">${shiftText(i)}</span>` : p && p.reason ? esc(p.reason) : esc(w.position || 'Ishchi')}</div>${i.missing ? '<div class="warn small">Ketish belgilanmagan</div>' : ''}</div>${has ? `<div class="stv-b">${i.stavka} kun<small>${hText(i.hours)}${i.manual ? ', qo‘lda' : ''}</small></div>` : st}</button>`;
-  }).join('');
-  put(el, `
+  put($('#davTop'), `
     ${!S.workplace ? `<div class="card alert"><h3 style="margin-bottom:4px">Avval ish joyini belgilang</h3><p class="mut" style="margin-bottom:12px">Usiz ishchilar “Ishga keldim” tugmasini bosa olmaydi.</p><button class="btn hot" data-act="pickWorkplace">${ic('map-pin')}<span>Ish joyini belgilash</span></button></div>` : ''}
-    ${ws.length ? `<div class="now"><div><div class="hero-num">${inNow}<span class="mut"> / ${ws.length}</span></div><div class="mut" style="margin-top:7px">hozir ishda</div></div><div class="mut" style="text-align:right">${came ? `Bugun <b style="color:var(--text-primary)">${came} kishi</b> keldi` : 'Bugun hali hech kim kelmadi'}</div></div><div class="crew">${crew.map(mate).join('')}</div>` : ''}
+    ${ws.length ? `<div class="now"><div><div class="hero-num">${inNow}<span class="mut"> / ${ws.length}</span></div><div class="mut" style="margin-top:7px">hozir ishda</div></div><div class="mut" style="text-align:right">${came ? `Bugun <b style="color:var(--text-primary)">${came} kishi</b> keldi` : 'Bugun hali hech kim kelmadi'}</div></div><div class="crew">${crew.map(mate).join('')}</div>` : ''}`);
+  put($('#davMid'), `
     ${pend ? `<button class="card alert" data-act="go" data-v="zayavka"><div class="row">${ic('inbox')}<b class="grow">${pend} ta zayavka javob kutmoqda</b>${ic('chevron-right')}</div></button>` : ''}
     <div class="plate quick">
       <button data-act="newOrder">${ic('plus')}Yangi zakaz</button>
       <button data-act="go" data-v="xarita">${ic('map-pin')}Ish joyi</button>
       <button data-act="newWorker">${ic('user')}Ishchi qo‘shish</button>
       <button data-act="newManual">${ic('clock-plus')}Qo‘lda davomat</button>
-    </div>
-    <div class="card">${monthBar(ym, 'calMonth', `${workdays(ym)} ish kuni, yakshanbasiz`)}<div class="cal" style="margin-top:14px">${calHead}${calPad(ym)}${cells}</div>
-      <div class="legend"><span><i style="background:var(--k3)"></i>Hamma keldi</span><span><i style="background:var(--k1)"></i>Qisman</span><span>Raqam: necha kishi kelgani</span></div></div>
-    <div class="sec"><h2>${d === t ? 'Bugun' : dFull(d)}</h2>${d !== t ? '<button class="btn mini" data-act="calToday">Bugunga</button>' : ''}</div>
-    ${under.length ? `<button class="btn" data-act="zeroUnder" data-d="${d}">2 soatga yetmaganlarni 0 kun qilish (${under.length})</button>` : ''}
-    ${rows ? `<div class="card list" style="--in-l:80px">${rows}</div>` : empty('users', 'Hali ishchi yo‘q', 'Birinchi ishchini qo‘shing, login va paroli tayyor bo‘ladi.', '<button class="btn hot" data-act="newWorker">Ishchi qo‘shish</button>')}`);
+    </div>`);
+  put($('#davList'), `<div class="sec"><h2>Bugun</h2><button class="btn mini" data-act="go" data-v="kunlar">${ic('calendar-days', 's')}<span>Kalendar</span></button></div>${dayList(t, true)}`);
+  $('#homeNote').textContent = inNow ? '' : 'Hozir hech kim ishda emas';
+  const has = S.workplace || orders().some(o => isLive(o) && o.gps); $('#homeMapCard').hidden = !has; if (has) drawMap('homeMap');
+};
+
+VIEWS.kunlar = el => {
+  const ws = workersOn(), t = today(), d = V.date, ym = V.ym; let cells = '';
+  for (let n = 1; n <= daysIn(ym); n++) {
+    const k = `${ym}-${pad(n)}`, c = Object.keys((S.attendance || {})[k] || {}).filter(w => { const i = dayInfo(k, w); return i.shifts.length || i.stavka > 0; }).length, q = c / (ws.length || 1);
+    cells += `<button data-act="calDay" data-d="${k}" class="${c ? (q >= 1 ? 'k2' : 'k1') : ''} ${wday(k) === 0 ? 'sun' : ''} ${k > t ? 'fut' : ''} ${k === t ? 'today' : ''} ${k === d ? 'sel' : ''}" aria-label="${dName(k)}, ${c} ishchi">${n}<small>${c || ''}</small></button>`;
+  }
+  put(el, `<div class="card">${monthBar(ym, 'calMonth', `${workdays(ym)} ish kuni, yakshanbasiz`)}<div class="cal" style="margin-top:14px">${calHead}${calPad(ym)}${cells}</div>
+      <div class="legend"><span><i style="background:var(--k2)"></i>Hamma keldi</span><span><i style="background:var(--k1)"></i>Qisman</span><span>Raqam: necha kishi kelgani</span></div></div>
+    <div class="sec"><h2>${d === t ? 'Bugun' : dFull(d)}</h2>${d !== t ? '<button class="btn mini" data-act="calToday">Bugunga</button>' : ''}</div>${dayList(d)}`);
 };
 
 function daySheet(wid, date) {
@@ -928,14 +951,14 @@ VIEWS.menyu = el => {
   const pend = list(S.requests).filter(r => r.status === 'pending').length, low = list(S.materials).filter(m => m.min > 0 && m.qty <= m.min).length;
   const row = ([v, i, t, sub, b]) => `<button class="li" data-act="go" data-v="${v}"><span class="tile">${ic(i)}</span><span class="grow"><span class="t">${t}</span><br><span class="mut small">${sub}</span></span>${b ? `<b class="badge">${b}</b>` : ''}${ic('chevron-right')}</button>`;
   const M = [
-    ['Kuzatuv', [['xarita', 'map', 'Manzil va GPS', S.workplace ? 'Ish joyi belgilangan' : 'Ish joyi belgilanmagan'], ['zayavka', 'inbox', 'Zayavkalar', pend ? 'Javob kutmoqda' : 'Yangisi yo‘q', pend], ['atchot', 'camera', 'Atchotlar', `${list(S.reports).length} ta rasm va video`], ['qolda', 'clock-plus', 'Qo‘lda davomat', 'Vaqt kiritish, tarix']]],
+    ['Kuzatuv', [['kunlar', 'calendar-days', 'Davomat kalendari', 'Kim qaysi kuni kelgani'], ['xarita', 'map', 'Manzil va GPS', S.workplace ? 'Ish joyi belgilangan' : 'Ish joyi belgilanmagan'], ['zayavka', 'inbox', 'Zayavkalar', pend ? 'Javob kutmoqda' : 'Yangisi yo‘q', pend], ['atchot', 'camera', 'Atchotlar', `${list(S.reports).length} ta rasm va video`], ['qolda', 'clock-plus', 'Qo‘lda davomat', 'Vaqt kiritish, tarix']]],
     ['Sex', [['instrument', 'wrench', 'Instrumentlar', `${list(S.tools).length} xil`], ['ombor', 'package', 'Ombor', low ? `<span class="warn">${low} xil material kam qoldi</span>` : `${list(S.materials).length} xil material`]]],
     ['Boshqaruv', [['ishchilar', 'users', 'Ishchilar', `${workersOn().length} kishi`], ['sozlama', 'settings', 'Sozlamalar', 'Parollar, ish tartibi, zaxira nusxa']]]];
   put(el, `${M.map(([h, R], n) => `<div class="sec" ${n ? '' : 'style="margin-top:0"'}><h2>${h}</h2></div><div class="card list">${R.map(row).join('')}</div>`).join('')}<button class="btn danger" style="margin-top:12px" data-act="logout">${ic('log-out')}<span>Chiqish</span></button>`);
 };
 
 /* ---------- xarita ---------- */
-let leafP = null, live = null, liveL = null, pickM = null, pickPin = null, pickC = null, PK = null;
+let leafP = null, pickM = null, pickPin = null, pickC = null, PK = null;
 const leaflet = () => leafP = leafP || new Promise((ok, no) => {
   const l = document.createElement('link'); l.rel = 'stylesheet'; l.crossOrigin = ''; l.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; document.head.prepend(l);
   const s = document.createElement('script'); s.crossOrigin = ''; s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'; s.onload = () => ok(window.L); s.onerror = () => { leafP = null; s.remove(); no(); }; document.head.append(s);
@@ -943,22 +966,62 @@ const leaflet = () => leafP = leafP || new Promise((ok, no) => {
 const tiles = m => { m.attributionControl.setPrefix(false); return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(m); };
 const tone = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();   // xarita uchun style.css dagi rang
 const pin = (html, c) => L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 40], html: `<div class="pin" style="--c:${c}"><span>${html}</span></div>` });
-VIEWS.xarita = async () => {
+VIEWS.xarita = () => {
   const wp = S.workplace, os = orders().filter(o => isLive(o) && o.gps), ls = Object.entries(S.locations || {}).filter(e => activeWorker(e[0]) && e[1].lat);
   put($('#xaritaTop'), wp ? `<div class="card row"><span class="tile">${ic('map-pin')}</span><div class="grow"><b>${esc(wp.name || 'Asosiy ish joyi')}</b><div class="mut small">Radius ${wp.radius} m</div></div><button class="btn mini" data-act="pickWorkplace">O‘zgartirish</button></div>` : `<div class="card alert"><h3 style="margin-bottom:4px">Ish joyi belgilanmagan</h3><p class="mut" style="margin-bottom:12px">Ishchilar faqat siz belgilagan radius ichida ishga kelganini bosa oladi.</p><button class="btn hot" data-act="pickWorkplace">${ic('map-pin')}<span>Ish joyini belgilash</span></button></div>`);
-  put($('#xaritaList'), os.length || ls.length ? `<div class="card list">${os.map(o => `<button class="li" data-act="flyTo" data-lat="${o.gps.lat}" data-lng="${o.gps.lng}"><span class="tile">${ic('hammer')}</span><div class="grow"><div class="t ellip">${esc(o.title)}</div><div class="mut small">Zakaz, radius ${o.gps.radius} m</div></div></button>`).join('')}${ls.map(([w, g]) => `<button class="li" data-act="flyTo" data-lat="${g.lat}" data-lng="${g.lng}">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div><div class="mut small">${dName(dkey(g.ts))}, ${hm(g.ts)} dagi joyi</div></div></button>`).join('')}</div>` : '<p class="mut">Zakaz va ishchilarning joylashuvi shu yerda chiqadi.</p>');
-  try { await leaflet(); } catch { if (!live) $('#liveMap').innerHTML = '<p class="empty">Xarita yuklanmadi. Internetni tekshiring.</p>'; return; }
-  if (view !== 'xarita') return;
-  const first = !live;
-  if (first) { live = L.map('liveMap', { zoomControl: false }).setView(wp ? [wp.lat, wp.lng] : [39.6542, 66.9597], wp ? 15 : 12); tiles(live); liveL = L.layerGroup().addTo(live); }
-  live.invalidateSize(); liveL.clearLayers();
-  const b = [], add = (g, m) => { m.addTo(liveL); b.push([g.lat, g.lng]); };
-  const useI = n => `<svg class="ic"><use href="#i-${n}"/></svg>`;
-  if (wp) { L.circle([wp.lat, wp.lng], { radius: wp.radius, color: tone('--accent'), weight: 2, fillOpacity: .14 }).addTo(liveL); add(wp, L.marker([wp.lat, wp.lng], { icon: pin(useI('flame'), 'var(--accent)') }).bindPopup(esc(wp.name || 'Asosiy ish joyi'))); }
-  os.forEach(o => { L.circle([o.gps.lat, o.gps.lng], { radius: o.gps.radius, color: tone('--ember'), weight: 1.5, fillOpacity: .1 }).addTo(liveL); add(o.gps, L.marker([o.gps.lat, o.gps.lng], { icon: pin(useI('hammer'), 'var(--ember)') }).bindPopup(esc(o.title))); });
-  ls.forEach(([w, g]) => add(g, L.marker([g.lat, g.lng], { icon: pin(esc(nameOf(w).slice(0, 2).toUpperCase()), 'var(--ok)') }).bindPopup(`${esc(nameOf(w))}<br>${dName(dkey(g.ts))}, ${hm(g.ts)}`)));
-  if (first && b.length > 1) live.fitBounds(b, { padding: [40, 40], maxZoom: 16 });
+  put($('#xaritaList'), os.length || ls.length ? `<div class="card list">${ls.map(([w, g]) => { const h = whereIs(w); return `<button class="li" data-act="flyTo" data-lat="${g.lat}" data-lng="${g.lng}">${ava(w)}<div class="grow"><div class="t ellip">${esc(nameOf(w))}</div>${h ? `<div class="job ${h.jobs.length ? '' : 'none'}">${ic('hammer', 's')}<span>${esc(jobText(h))}</span></div>` : ''}<div class="mut small">${h ? '' : 'Ishda emas. '}${dName(dkey(g.ts))}, ${hm(g.ts)} dagi joyi</div></div></button>`; }).join('')}${os.map(o => `<button class="li" data-act="flyTo" data-lat="${o.gps.lat}" data-lng="${o.gps.lng}"><span class="tile">${ic('hammer')}</span><div class="grow"><div class="t ellip">${esc(o.title)}</div><div class="mut small">Zakaz, radius ${o.gps.radius} m</div></div></button>`).join('')}</div>` : '<p class="mut">Zakaz va ishchilarning joylashuvi shu yerda chiqadi.</p>');
+  drawMap('liveMap');
 };
+/* Jonli karta: ishlab turganlar turgan joyi bo'yicha yig'iladi, yorliqda ismi va zakazi. Bosh sahifada (homeMap) kichik, "Manzil va GPS"da (liveMap) katta */
+const MAPS = {};
+async function drawMap(id) {
+  try { await leaflet(); } catch { if (!MAPS[id]) $('#' + id).innerHTML = '<p class="empty">Xarita yuklanmadi. Internetni tekshiring.</p>'; return; }
+  const box = $('#' + id); if (!U || !box.offsetParent) return;
+  const home = id === 'homeMap', wp = S.workplace, os = orders().filter(o => isLive(o) && o.gps), at = new Map(), idle = [];
+  workersOn().forEach(w => {
+    const h = whereIs(w.id), l = (S.locations || {})[w.id]; if (!h || !h.g) { if (!home && !h && l && l.lat) idle.push([w.id, l]); return; }
+    const k = h.at ? h.at.orderId || 'sex' : w.id, p = h.at || h.g, e = at.get(k) || { lat: +p.lat, lng: +p.lng, head: h.at && h.at.orderId ? '' : h.place, n: 0, jobs: new Map() }, j = jobText(h);
+    e.n++; e.jobs.set(j, [...(e.jobs.get(j) || []), nameOf(w.id).split(' ')[0]]); at.set(k, e);
+  });
+  const M = MAPS[id] = MAPS[id] || (() => {
+    box.innerHTML = ''; const m = L.map(id, { zoomControl: false, dragging: !home || !L.Browser.mobile, scrollWheelZoom: !home, zoomSnap: home ? .25 : 1 }).setView(wp ? [wp.lat, wp.lng] : [39.6542, 66.9597], wp ? 15 : 12); tiles(m);
+    m.on('moveend', () => spread(m)); return { m, l: L.layerGroup().addTo(m), sig: '', keys: '' };
+  })(), { m, l } = M;
+  m.invalidateSize();
+  const sig = JSON.stringify([wp, os.map(o => [o.id, o.title, o.gps]), [...at].map(([k, e]) => [k, e, [...e.jobs]]), idle]), keys = JSON.stringify([wp && [wp.lat, wp.lng], os.map(o => o.gps), [...at].map(([k, e]) => k === 'sex' || (S.orders || {})[k] ? k : k + e.lat.toFixed(3) + e.lng.toFixed(3))]);
+  if (sig === M.sig) return;
+  M.sig = sig; l.clearLayers();
+  const b = [], useI = n => `<svg class="ic"><use href="#i-${n}"/></svg>`, add = (g, x) => { x.addTo(l); b.push([+g.lat, +g.lng]); };
+  const zone = (g, k, name, icon) => { L.circle([g.lat, g.lng], { radius: g.radius, color: tone('--accent'), weight: 1.5, fillOpacity: .12 }).addTo(l); if (at.has(k)) b.push([+g.lat, +g.lng]); else add(g, L.marker([g.lat, g.lng], { icon: pin(useI(icon), 'var(--raise2);--pi:var(--text-primary)') }).bindPopup(esc(name))); };
+  if (wp) zone(wp, 'sex', wp.name || 'Asosiy ish joyi', 'flame');
+  os.forEach(o => zone(o.gps, o.id, o.title, 'hammer'));
+  idle.forEach(([w, g]) => add(g, L.marker([g.lat, g.lng], { icon: pin(esc(nameOf(w).slice(0, 2).toUpperCase()), 'var(--cool)') }).bindPopup(`${esc(nameOf(w))}, ishda emas<br>${dName(dkey(g.ts))}, ${hm(g.ts)}`)));
+  at.forEach(e => {
+    const J = [...e.jobs], N = J.flatMap(j => j[1]), html = `<div class="spot full t"><div class="spot-b">${e.head ? `<small>${esc(e.head)}</small>` : ''}${J.slice(0, 3).map(([t, n]) => `<p><b>${esc(n.slice(0, 3).join(', '))}${n.length > 3 ? ` +${n.length - 3}` : ''}</b><span>${esc(t)}</span></p>`).join('')}${J.length > 3 ? `<small>yana ${J.length - 3} ta zakaz</small>` : ''}</div><div class="spot-b"><b>${esc(N.slice(0, 2).join(', '))}${N.length > 2 ? ` +${N.length - 2}` : ''}</b></div><i>${e.n}</i></div>`;
+    add(e, L.marker([e.lat, e.lng], { zIndexOffset: 1000, icon: L.divIcon({ className: '', iconSize: [0, 0], html }) }).on('click', () => m.setView([e.lat, e.lng], Math.max(17, m.getZoom()))));
+  });
+  if (keys !== M.keys && b.length) { M.keys = keys; m.fitBounds(b, { padding: [54, 52], maxZoom: 16, animate: false }); }
+  spread(m);
+}
+/* yorliqlar ustma-ust tushmasin: har biri nuqta atrofidagi bo'sh joyga qo'yiladi. Zakaz nomi sig'masa faqat ismlar, u ham sig'masa odam soni qoladi (bossa yaqinlashadi) */
+function spread(m) {
+  const box = m.getContainer(), M = box.getBoundingClientRect(), E = $$('.spot', box).slice(0, 40), GAP = 11; if (!E.length || !M.width) return;
+  const hit = (a, b) => a.l < b.r + 3 && b.l < a.r + 3 && a.t < b.b + 3 && b.t < a.b + 3, P = E.map(e => { const p = e.getBoundingClientRect(); return { l: p.left - 6, r: p.left + 6, t: p.top - 6, b: p.top + 6 }; });
+  const C = E.map((e, n) => ['full', 'name'].flatMap((size, z) => {
+    const x = P[n].l + 6, y = P[n].t + 6, w = e.children[z].offsetWidth, h = e.children[z].offsetHeight, s = w / 2 - 17;
+    return [['t', 0], ['b', 0], ['r'], ['l'], ...[s / 2, -s / 2, s, -s].flatMap(v => [['t', v], ['b', v]])].map(([d, dx = 0], k) => {
+      const l = d === 'r' ? x + GAP : d === 'l' ? x - GAP - w : x - w / 2 + dx, t = d === 't' ? y - GAP - h : d === 'b' ? y + GAP : y - h / 2, q = { d, dx, size, l, t, r: l + w, b: t + h };
+      q.cost = z * .4 + k * .01 + P.reduce((a, p, i) => a + (i !== n && hit(q, p) ? .7 : 0), 0) + (l < M.left + 4 || t < M.top + 4 || q.r > M.right - 4 || q.b > M.bottom - 4 ? 2 : 0); return q;
+    });
+  }).filter(q => q.cost < 1).concat({ size: 'mini', cost: 1 }).sort((a, b) => a.cost - b.cost));
+  let best = null, left = 20000;           // joylashuvlarni ko'rib chiqib, eng ko'p yorliq sig'adiganini oladi
+  (function next(n, sum, L) {
+    if (best && (sum >= best.sum || left-- < 0)) return;
+    if (n === C.length) { best = { sum, L }; return; }
+    C[n].forEach(q => { if (q.size === 'mini' || !L.some(o => o.size !== 'mini' && hit(o, q))) next(n + 1, sum + q.cost, [...L, q]); });
+  })(0, 0, []);
+  E.forEach((e, n) => { const q = best.L[n]; e.className = `spot ${q.size} ${q.d || 't'}`; e.style.setProperty('--dx', (q.dx || 0) + 'px'); });
+}
 async function openPicker(opt) {
   PK = { ...opt, g: opt.g ? { ...opt.g } : null };
   $('#pickerTitle').textContent = opt.title; $('#pickerNameField').hidden = !opt.named; $('#pickerName').value = opt.name || '';
@@ -1297,7 +1360,7 @@ function manualCalc() { const E = $('#manualForm').elements; if (!E.in.value || 
 async function dropMedia(id) { if (!id) return; const used = [...list(S.reports), ...chatNodes(R).flatMap(x => list(x[1]))].some(m => m.media === id); if (used) return; idbDo('readwrite', s => s.delete(id)); try { await db(`samrafMedia/${id}`, { method: 'DELETE' }); } catch { /* keyin tozalanadi */ } }
 
 const A = {
-  go: d => go(d.v), back: () => go(tabs().some(t => t.id === 'menyu') ? 'menyu' : tabs()[0].id), closeSheet: () => closeSheet(),
+  go: d => go(d.v), back: () => goBack(), closeSheet: () => closeSheet(),
   confirmNo: () => closeSheet('sh-confirm'), confirmYes: () => { const f = confirmFn; confirmFn = null; closeSheet('sh-confirm'); f && f(); },
   togglePass: (d, b) => { const i = $('#passInput'), s = i.type === 'password'; i.type = s ? 'text' : 'password'; b.innerHTML = ic(s ? 'eye-off' : 'eye'); },
   logout: async () => { if (outbox.length) await Promise.race([flush(), sleep(4000)]); ask(outbox.length ? `Internet yo‘q: ${outbox.length} ta yozuv hali yuborilmagan. Chiqsangiz, ular o‘chadi.` : 'Ilovadan chiqasizmi?', 'Chiqish', logout); },
@@ -1312,11 +1375,11 @@ const A = {
   delShift: d => ask('Shu smena o‘chirilsinmi? Ish kuni qayta hisoblanadi.', 'O‘chirish', () => commit({ [`attendance/${d.d}/${d.w}/shifts/${d.id}`]: null })),
   newManual: d => manualForm(d),
   /* xarita */
-  pickWorkplace: () => openPicker({ title: 'Asosiy ish joyi', named: true, name: (S.workplace || {}).name || '', g: S.workplace, save: g => { commit({ workplace: { ...g, name: $('#pickerName').value.trim() || 'Asosiy ish joyi' }, ...Object.assign({}, ...workersOn().map(w => note(w.id, 'Boshliq asosiy ish joyini belgiladi', 'bugun'))) }); toast('Ish joyi saqlandi'); if (live) live.setView([g.lat, g.lng], 16); } }),
+  pickWorkplace: () => openPicker({ title: 'Asosiy ish joyi', named: true, name: (S.workplace || {}).name || '', g: S.workplace, save: g => { commit({ workplace: { ...g, name: $('#pickerName').value.trim() || 'Asosiy ish joyi' }, ...Object.assign({}, ...workersOn().map(w => note(w.id, 'Boshliq asosiy ish joyini belgiladi', 'bugun'))) }); toast('Ish joyi saqlandi'); if (MAPS.liveMap) MAPS.liveMap.m.setView([g.lat, g.lng], 16); } }),
   pickOrderGps: () => openPicker({ title: 'Zakaz joyi', g: orderGps, save: g => { orderGps = g; showOrderGps(); } }),
   pickerHere: async (d, b) => { b.classList.add('busy'); try { const g = await getPos(); setPick(g.lat, g.lng, true); toast(`Joy aniqlandi (${g.acc} m aniqlikda)`); } catch (e) { toast(gpsErr(e), 'err'); } b.classList.remove('busy'); },
   pickerSave: () => { if (!PK.g) return toast('Avval xaritadan joyni belgilang', 'err'); const g = { lat: PK.g.lat, lng: PK.g.lng, radius: +$('#pickerRadius').value }, s = PK.save; closeSheet('sh-picker'); s(g); },
-  flyTo: d => { if (live) { live.setView([+d.lat, +d.lng], 17); $('#liveMap').scrollIntoView({ block: 'center', behavior: 'smooth' }); } },
+  flyTo: d => { const M = MAPS.liveMap; if (M) { M.m.setView([+d.lat, +d.lng], 17); $('#liveMap').scrollIntoView({ block: 'center', behavior: 'smooth' }); } },
   /* zakaz */
   newOrder: () => orderForm(), editOrder: d => orderForm(d.id), openOrder: d => orderSheet(d.id), orderTab: d => { V.orderTab = d.v; render(true); },
   allWorkers: (d, b) => { const c = $$('#orderWorkers input'), on = !c.every(x => x.checked); c.forEach(x => { x.checked = on; }); },
