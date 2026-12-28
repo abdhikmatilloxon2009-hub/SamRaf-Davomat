@@ -374,6 +374,8 @@ function reconnect() {
   if (!U || document.hidden) return;
   if (dead()) reload(); else if (outbox.length) flush();
 }
+let clockTs = 0, clockJob = null;           // telefon soati noto'g'ri bo'lsa server vaqti ishlatiladi; ekran yonganda va soat sakraganda qayta tekshiriladi
+const clockSync = () => clockJob = clockJob || syncClock().finally(() => { clockJob = null; clockTs = Date.now(); });
 async function syncClock() {
   try {
     const a = Date.now(), r = await db('samrafMedia/_clock', { method: 'PUT', body: '{".sv":"timestamp"}' }, 8000); if (!r.ok) return;
@@ -498,11 +500,11 @@ const STUCK = 18 * 36e5;                   // 18 soatdan ortiq ochiq qolgan smen
 
 function dayInfo(date, wid) {
   const rec = ((S.attendance || {})[date] || {})[wid];
-  const r = { rec, shifts: [], hours: 0, auto: 0, stavka: 0, open: null, missing: false };
+  const r = { rec, shifts: [], hours: 0, real: 0, auto: 0, stavka: 0, open: null, missing: false };
   if (!rec) return r;
   r.shifts = list(rec.shifts).filter(s => s.in).sort((a, b) => a.in - b.in);
   const start = at(date, cfg('workStart'));
-  let ms = 0;
+  let ms = 0, all = 0;                       // ms: hisoblanadigan vaqt, all: kelganidan beri o'tgan vaqt
   r.shifts.forEach(s => {
     let end = s.out;
     if (!end) {
@@ -510,9 +512,9 @@ function dayInfo(date, wid) {
       else { r.missing = true; end = Math.max(s.in, at(date, cfg('workEnd'))); }
     }
     const from = cfg('clampStart') && s.in < start ? Math.min(start, end) : s.in;
-    ms += Math.max(0, end - from);
+    ms += Math.max(0, end - from); all += Math.max(0, end - s.in);
   });
-  r.hours = ms / 36e5;
+  r.hours = ms / 36e5; r.real = all;
   r.auto = stavkaFor(r.hours);
   r.manual = typeof rec.override === 'number';
   r.stavka = r.manual ? rec.override : r.auto;
@@ -1338,10 +1340,11 @@ function sparks() {
 
 /* keyingi stavkagacha qancha qoldi; qator faqat chiziqchadan keyin bo'linadi */
 const nextText = h => { const n = SEG.find(x => h < x[0]); return n ? `${n[1]}\u00a0kunga ` + `${hText(n[0] - h)} qoldi`.replace(/ /g, '\u00a0') : 'Eng yuqori stavka'; };
+const nextLine = os => cfg('clampStart') && now() < at(os.date, cfg('workStart')) ? `hisob ${cfg('workStart')} dan boshlanadi` : nextText(os.info.hours);
 VIEWS.bugun = el => {
   const id = U.key, os = openShift(id), i = dayInfo(os ? os.date : today(), id), mine = orders().filter(o => isLive(o) && (o.workers || {})[id]);
   const gps = '<p class="gps" id="gpsLine"></p>';
-  const main = os ? `<div class="forge">${weldSvg(i.hours, true)}<div class="disc"><span class="mut small">${hm(os.shift.in)} dan beri</span><span class="timer" id="timer">${hms(i.hours * 36e5)}</span><span class="stv" id="stv">${i.stavka} kun</span><span class="mut" id="nextStv">${nextText(i.hours)}</span></div>${torchSvg(i.hours)}</div><button class="btn hot big" data-act="checkOut">${ic('log-out')}<span>Ishdan ketdim</span></button>`
+  const main = os ? `<div class="forge">${weldSvg(i.hours, true)}<div class="disc"><span class="mut small">${hm(os.shift.in)} dan${i.real - i.hours * 36e5 > 6e4 && now() >= at(os.date, cfg('workStart')) ? `, hisob ${cfg('workStart')} dan` : ' beri'}</span><span class="timer" id="timer">${hms(i.real)}</span><span class="stv" id="stv">${i.stavka} kun</span><span class="mut" id="nextStv">${nextLine(os)}</span></div>${torchSvg(i.hours)}</div><button class="btn hot big" data-act="checkOut">${ic('log-out')}<span>Ishdan ketdim</span></button>`
     : i.shifts.length ? `<div class="forge">${weldSvg(i.hours)}<div class="disc"><span class="mut small">Bugun ishladingiz</span><span class="timer">${i.stavka} kun</span><span class="stv">${hText(i.hours)}</span><span class="mut small num">${shiftText(i)}</span></div></div><button class="btn big" id="inBtn" data-act="checkIn">${ic('flame')}<span>2-smena: qo‘shimcha ish</span></button>${gps}`
       : `<div class="forge"><span class="halo"></span>${weldSvg(0)}<button class="disc" id="inBtn" data-act="checkIn">${ic('flame')}<b class="lbl">Ishga keldim</b></button></div>${gps}`;
   put(el, `${main}
@@ -1356,7 +1359,7 @@ async function checkIn(d, btn) {
   if (!places(U.key).length) return toast('Boshliq hali ish joyini belgilamagan', 'err');
   btn.classList.add('busy'); btn.disabled = true;
   try {
-    const g = await workPos(); G = { ...g, ts: Date.now() }; gErr = '';
+    const g = await workPos(); G = { ...g, ts: Date.now() }; gErr = ''; if (!clockTs || clockJob) await Promise.race([clockSync(), sleep(6000)]);
     const n = nearest(g, U.key);
     if (!inside(n)) { btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); chime('alarm'); return toast(`Ish joyidan ${distText(n.d)} uzoqdasiz. ${n.radius} m ichida bo‘lsangiz bosiladi.`, 'err'); }
     const t = now(), date = dkey(t), first = !dayInfo(date, U.key).shifts.length, late = first ? lateAt(date, t, U.key) : 0;
@@ -1790,7 +1793,7 @@ function start(key) {
   if (!U || U.key !== key) { setUser(key); const c = lsGet(LS_STATE, null); R = c && c.k === key ? c.r : {}; syncRole(); overlay(); S = compose(); }
   U.name = nameOf(key); const old1 = synced && lsGet('samraf_davomat_outbox_v1', null); if (old1) { localStorage.removeItem('samraf_davomat_outbox_v1'); old1.forEach(commit); }   // eski ilovada yuborilmay qolgan yozuvlar
   if (local.user !== key) { local = { user: key, notif: now(), msg: now() }; lsSet(LS_LOCAL, local); }
-  $('#login').hidden = true; $('#app').hidden = false; view = ''; go(tabs()[0].id); openStream(); syncClock(); flush(); setTimeout(housekeeping, 8000); checkShield(); requestAnimationFrame(setupGlass);
+  $('#login').hidden = true; $('#app').hidden = false; view = ''; go(tabs()[0].id); openStream(); clockSync(); flush(); setTimeout(housekeeping, 8000); checkShield(); requestAnimationFrame(setupGlass);
 }
 function logout() {
   closeStream(); clearTimeout(againT); clearTimeout(retryT); clearTimeout(saveT); shield = ''; synced = false; gpsStop(); if (rec) rec.r.stop(); while (openSheets().length) { if (P) P.busy = false; closeSheet(); }
@@ -1865,9 +1868,9 @@ function housekeeping() {                    // baza shishib ketmasligi uchun es
 }
 
 /* ---------- har soniyada ---------- */
-let lastDay = today(), lastMin = '', alarmAt = 0;
+let lastDay = today(), lastMin = '', alarmAt = 0, lastTick = Date.now();
 setInterval(() => {
-  if (!U) return; const t = now(), min = hm(t);
+  const gap = Date.now() - lastTick; lastTick += gap; if (!U) return; if (gap < -2000 || gap > 9e4) clockSync(); const t = now(), min = hm(t);
   if (today() !== lastDay) { const o = lastDay; lastDay = today(); if (V.date === o) { V.date = lastDay; V.ym = lastDay.slice(0, 7); } if (V.wDate === o) { V.wDate = lastDay; V.wYm = lastDay.slice(0, 7); } render(); }
   if (min !== lastMin) { lastMin = min; const c = $('#clock'); if (c) c.textContent = min; if (view === 'davomat' && !document.hidden) render(); }
   if (synced) { tgLink(); markMe(); tgAbsent(); }
@@ -1878,7 +1881,7 @@ setInterval(() => {
   if (!isCrew()) return;
   const os = openShift(U.key);
   if (os && view === 'bugun') {
-    const h = os.info.hours, tm = $('#timer'); if (tm) { tm.textContent = hms(h * 36e5); $('#stv').textContent = os.info.stavka + ' kun'; const nx = $('#nextStv'), tx = nextText(h); if (nx.textContent !== tx) nx.textContent = tx; if (new Date(t).getSeconds() === 0 || beads(h) !== drawnBeads) render(); }
+    const h = os.info.hours, tm = $('#timer'); if (tm) { tm.textContent = hms(os.info.real); $('#stv').textContent = os.info.stavka + ' kun'; const nx = $('#nextStv'), tx = nextLine(os); if (nx.textContent !== tx) nx.textContent = tx; if (new Date(t).getSeconds() === 0 || beads(h) !== drawnBeads) render(); }
   }
   const end = os && at(os.date, cfg('workEnd')), due = os && os.shift.in < end && t >= end && Date.now() > (local.snooze || 0), b = $('#banner');
   if (due && b.hidden) { b.innerHTML = `<p>Soat ${cfg('workEnd')} dan o‘tdi. Ishdan ketdingizmi?</p><div class="row"><button class="btn hot grow" data-act="checkOut">Ishdan ketdim</button><button class="btn grow" data-act="stillWorking">Hali ishlayapman</button></div>`; b.hidden = false; }
@@ -1886,7 +1889,7 @@ setInterval(() => {
   if (!due && !b.hidden) b.hidden = true;
 }, 1000);
 setInterval(() => { reconnect(); tgFlush(); if (U && gWatch === null && gpsWant()) gpsStart(); }, 20000);
-document.addEventListener('visibilitychange', () => { if (document.hidden) return gpsStop(); reconnect(); if (gpsWant()) gpsStart(); tgFlush(); render(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return gpsStop(); if (U) clockSync(); reconnect(); if (gpsWant()) gpsStart(); tgFlush(); render(); });
 addEventListener('online', () => { flush(); tgFlush(); openStream(); }); addEventListener('offline', () => setSync('off'));
 
 /* ---------- klaviatura ochilganda dock yashirinadi ---------- */
