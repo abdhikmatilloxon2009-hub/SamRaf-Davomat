@@ -1120,21 +1120,25 @@ async function tgFlush() {                   // internet yo'q paytdagi xabarlar 
   if (tgBusy || !tgq.length) return; tgBusy = true;
   try { while (tgq.length && cfg('tg')) { const m = tgq[0]; if (Date.now() - m.t < 864e5 && await tgSend(cfg('tg'), m.text) === 'off') break; tgq.shift(); lsSet(LS_TG, tgq); } } finally { tgBusy = false; }
 }
-/* ulash: boshliq …/#tg=<kalit> havolasini bir marta ochadi. Kalit ulanguncha shu telefonda turadi */
-const LS_TGKEY = 'samraf_davomat_tg_kalit', tgParse = t => { t = String(t || ''); try { t = decodeURIComponent(t); } catch { /* o'zicha */ } const k = /\d{6,}:[\w-]{35}/.exec(t), c = k && /-\d{6,}/.exec(t.replace(k[0], ' ')); return c ? { token: k[0], chat: c[0] } : null; };
+/* ulash: boshliq …/?ulash=1#tg=<kalit> havolasini bir marta ochadi. ?ulash sahifani to'liq qayta yuklatadi: aks holda ochiq turgan eski oyna havolani sezmaydi */
+const LS_TGKEY = 'samraf_davomat_tg_kalit', tgFind = t => { const k = /\d{6,}:[\w-]{35}/.exec(t), c = k && /-\d{6,}/.exec(t.replace(k[0], ' ')); return c ? { token: k[0], chat: c[0] } : null; };
+const tgParse = t => { t = String(t || '').trim(); try { t = decodeURIComponent(t); } catch { /* o'zicha */ } const b = t.split('#tg=').pop(); try { return tgFind(b) || tgFind(atob(b.replace(/-/g, '+').replace(/_/g, '/'))); } catch { return null; } };
+let tgLost = false;                          // havola ochildi, lekin kalit yo'lda tushib qoldi
 function tgHash() {
-  if (!/^#tg=/.test(location.hash)) return; let t = location.hash.slice(4); if (!tgParse(t)) try { t = atob(t.replace(/-/g, '+').replace(/_/g, '/')); } catch { /* ochiq yozilgan */ }
-  const g = tgParse(t); if (g) lsSet(LS_TGKEY, { ...g, t: Date.now() }); history.replaceState(null, '', location.pathname); tgSaid = ''; { const e = $('#loginHint'); e.textContent = g ? 'Telegramni ulash uchun boshliq logini bilan kiring.' : 'Telegram havolasi to‘liq emas.'; e.className = 'warn hint'; } if (!g && U) toast('Telegram havolasi to‘liq emas', 'err');
+  const h = /^#tg=/.test(location.hash); if (!h && !/[?&]ulash/.test(location.search)) return;
+  const g = h && tgParse(location.hash), e = $('#loginHint'); tgLost = !g; if (g) lsSet(LS_TGKEY, { ...g, t: Date.now() }); history.replaceState(null, '', location.pathname); tgSaid = ''; e.textContent = 'Telegramni ulash uchun boshliq logini bilan kiring.'; e.className = 'warn hint';
 }
 let tgSaid = ''; tgHash(); addEventListener('hashchange', tgHash);
 const TG_ERR = { off: 'Telegram bilan bog‘lanib bo‘lmadi. Internetni tekshirib, qayta bosing.', 400: 'Bot kanalga yoza olmayapti. Bot kanalda administrator ekanini tekshiring.', 403: 'Bot kanalga yoza olmayapti. Bot kanalda administrator ekanini tekshiring.', 401: 'Bot kaliti noto‘g‘ri yoki almashtirilgan.', 404: 'Bot kaliti noto‘g‘ri yoki almashtirilgan.' };
 async function tgLink() {
-  const g = lsGet(LS_TGKEY, null); if (!g || !U || !synced || tgSaid === U.key) return; tgSaid = U.key;
+  if (!U || !synced) return; if (tgLost && U.role === 'admin') { tgLost = false; return tgAsk(); }
+  const g = lsGet(LS_TGKEY, null); if (!g || tgSaid === U.key) return; tgSaid = U.key;
   if (Date.now() - g.t > 864e5) return localStorage.removeItem(LS_TGKEY);
   if (U.role !== 'admin') return tgSay('Telegram ulanmadi', 'Bu yerda ilovaga ishchi kirgan. Chiqib, boshliq logini bilan kiring, shunda o‘zi ulanadi.');
   const e = await tgSend(g, 'SamRaf Davomat ulandi. Ishchilarning keldi-ketdisi shu yerga yoziladi.'); if (e) return tgSay('Telegram ulanmadi', TG_ERR[e] || 'Telegram qabul qilmadi: ' + e, 1);
   commit({ 'settings/tg': { token: g.token, chat: g.chat } }); localStorage.removeItem(LS_TGKEY); chime('ok'); tgSay('Telegram ulandi', 'Kanalingizga xabar yuborildi. Endi keldi-ketdi o‘sha yerga o‘zi yoziladi.');
 }
+const tgAsk = () => openDyn('Telegramni ulash', () => `<form id="tgForm" class="stack" novalidate><p>Havola to‘liq ochilmadi. Uni nusxalab, shu yerga qo‘ying.</p><label class="field"><span>Havola</span><textarea name="key" rows="3" autocapitalize="none" autocomplete="off" spellcheck="false"></textarea></label><p class="form-err" hidden></p><button class="btn hot big" type="submit"><span>Ulash</span></button></form>`);
 const tgSay = (title, text, again) => openDyn(title, () => `<div class="stack"><p>${text}</p>${again ? `<button class="btn hot big" data-act="tgAgain">${ic('refresh-cw')}<span>Qayta urinish</span></button>` : ''}</div>`);
 /* 08:00 da kelmaganlar: ish boshlangach ilovasi ochiq turgan birinchi telefon yozadi ('sent' belgisi), qolganlari jim */
 const putMark = async (d, w) => { const [k, v] = Object.entries(mark(d, w, 1, U.key))[0]; return (await db('samrafData/' + k, { method: 'PUT', body: JSON.stringify(v) })).ok; };
@@ -1740,6 +1744,7 @@ const F = {
     }
     toast(same ? 'O‘zgarish yo‘q' : 'Yangi parol saqlandi'); document.activeElement.blur(); return false;
   },
+  tgForm(f, E) { const g = tgParse(E.key.value); if (!g) return formErr(f, 'Havola to‘liq emas. Hammasini nusxalang.'); lsSet(LS_TGKEY, { ...g, t: Date.now() }); tgSaid = ''; return true; },
   async setupForm(f, E) {
     const a = E.adminPass.value.trim(); if (a.length < 8) return formErr(f, AUTH_ERR.WEAK_PASSWORD);
     formErr(f, ''); const b = $('#setupProg'); b.hidden = false;
@@ -1889,9 +1894,14 @@ const vv = window.visualViewport; let fullH = innerHeight;
 function kb() { const h = vv ? vv.height : innerHeight; fullH = Math.max(fullH, h); document.documentElement.style.setProperty('--vvh', h + 'px'); const on = fullH - h > 140 && /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName); document.body.classList.toggle('kb', on); if (U && talking()) { if (vv && on) scrollTo(0, 0); scrollChat(); } }
 if (vv) { vv.addEventListener('resize', kb); vv.addEventListener('scroll', () => { if (view === 'chat' && document.body.classList.contains('kb')) scrollTo(0, 0); }); } addEventListener('orientationchange', () => { fullH = 0; setTimeout(kb, 400); }); kb();
 
-let installEv = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; });
+const VER = (/v=(\d+)/.exec(document.currentScript.src) || [])[1]; let updAt = Date.now(), installEv = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  /* yangi versiya chiqsa ilova o'zi yangilanadi: hech narsa yozilmayotgan va oyna ochilmagan paytda */
+  const sw = navigator.serviceWorker; let reg = null, fresh = false;
+  const renew = () => { if (!fresh || rec || P || openSheets().length || /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName) || $('#chatInput').value || $('.btn.busy')) return; fresh = false; location.reload(); };
+  sw.register('sw.js').then(r => { reg = r; }).catch(() => {});
+  sw.addEventListener('controllerchange', async () => { fresh = (await caches.keys()).some(k => +k.split('-v')[1] > +VER); renew(); }); setInterval(renew, 5000);
+  document.addEventListener('visibilitychange', () => { if (document.hidden || !reg || Date.now() - updAt < 6e5) return; updAt = Date.now(); reg.update().catch(() => {}); });
   navigator.serviceWorker.addEventListener('message', e => { if (U && e.data && e.data.view) go(e.data.view); });
 }
 (() => {
