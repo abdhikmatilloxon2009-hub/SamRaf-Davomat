@@ -49,7 +49,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 /* ===================== 2. MA'LUMOTLAR, HIMOYA VA FIREBASE ===================== */
 const PROJECT = 'samraf-davomat-3a653';
 const DB_ROOT = `https://${PROJECT}-default-rtdb.firebaseio.com`;
-const API_KEY = 'AIzaSyDQnNOpLlDelY4Zya1jmA2BJc0ecoopa9U';   // Firebase "Web API Key". Bu parol emas: bazani pastdagi RULES himoya qiladi
+const API_KEY = 'AIzaSyDQnNOpLlDelY4Zya1jmA2BJc0ecoopa9U';   // Firebase "Web API Key". Bu parol emas: bazani database.rules.json dagi qoidalar himoya qiladi
 const AUTH = 'https://identitytoolkit.googleapis.com/v1/accounts:', MAIL = '@samraf.example.com';   // login ichkarida shu manzilga aylanadi, xat yuborilmaydi
 const LS_STATE = 'samraf_davomat_state_v2', LS_OUT = 'samraf_davomat_outbox_v2', LS_SESS = 'samraf_davomat_session_v2', LS_LOCAL = 'samraf_davomat_local_v1', LS_SETUP = 'samraf_davomat_setup';
 
@@ -92,7 +92,8 @@ const canon = v => v && typeof v === 'object' ? '{' + Object.keys(v).filter(k =>
 /* bazadagi ko'rinish -> ilova ko'rinishi */
 function compose() {
   const P = R.pub || {}, B = R.boss || {}, M = R.money || {}, O = R.own || {}, X = R.priv || {}, k = U ? U.key : '', adm = k === 'admin';
-  const N = { settings: P.settings || {}, workplace: P.workplace, tools: P.tools || {}, reports: P.reports || {}, leads: P.leads || {}, materials: B.materials || {}, messages: { group: P.group || {} }, workers: {}, orders: {}, cash: {}, attendance: {}, plans: {}, locations: {}, requests: {}, notifications: {}, reads: {} };
+  const N = { settings: P.settings || {}, workplace: P.workplace, tools: P.tools || {}, reports: {}, day: {}, leads: P.leads || {}, materials: B.materials || {}, messages: { group: P.group || {} }, workers: {}, orders: {}, cash: {}, attendance: {}, plans: {}, locations: {}, requests: {}, notifications: {}, reads: {} };
+  for (const id in P.reports) { const r = P.reports[id]; if (r.kind === 'kun') (N.day[r.d] = N.day[r.d] || {})[r.w] = r.v; else N.reports[id] = r; }
   for (const w in O) {
     const o = O[w];
     for (const d in o.att) (N.attendance[d] = N.attendance[d] || {})[w] = o.att[d];
@@ -125,12 +126,14 @@ function dmp(a, b) {
 }
 
 /* ilova ko'rinishidagi o'zgarish -> bazadagi joylari */
-const credPath = k => k === 'admin' || k === 'bot' ? 'adm/creds/' + k : 'boss/creds/' + k;
+const credPath = k => k === 'admin' ? 'adm/creds/admin' : 'boss/creds/' + k;
 function chatPath(c, id) {
   if (c === 'group') return 'pub/group'; const [a, b] = c.split('__'), w = [a, b].find(x => x !== 'admin' && x !== 'prorab'), L = (R.pub || {}).leads || {};
   if (!w) return 'boss/dm'; if (a === 'admin' || b === 'admin') return `priv/${w}/dma`; if (a === 'prorab' || b === 'prorab') return `own/${w}/dmp`;
   const was = [a, b].find(x => (((R.own || {})[x] || {}).dmp || {})[id]); return `own/${was || (L[a] && !L[b] ? b : a)}/dmp`;
 }
+/* kun belgisi: ishchi boshqalarning davomatini ko'rmaydi, faqat shu belgini (1 keldi, 'r' ruxsat olgan; w = 'sent' xabar yuborilgan) */
+const mark = (d, w, v, from = w) => ({ [`pub/reports/k_${d}_${w}`]: v ? { kind: 'kun', d, w, v, from, ts: now() } : null });
 function toDb(patch) {
   const out = {}, jobs = new Set(), pay = canMoney();
   const set = (p, v) => { if (v !== undefined) out[p] = v; };
@@ -157,8 +160,8 @@ function toDb(patch) {
       const w = v ? v.workerId : ((S.cash || {})[id] || {}).workerId;
       set('money/cash/' + id, v); if (w) set(`priv/${w}/ops/${id}`, v);
     } else if (c === 'requests') { const w = (v && v.workerId) || ((S.requests || {})[id] || {}).workerId; if (w) set(`own/${w}/req/${id}${tail}`, v); }
-    else if (c === 'attendance') set(`own/${f}/att/${id}${rest.map(x => '/' + x).join('')}`, v);
-    else if (c === 'plans') set(`own/${f}/plans/${id}`, v);
+    else if (c === 'attendance') { set(`own/${f}/att/${id}${rest.map(x => '/' + x).join('')}`, v); if (isBoss() && id === today() && v !== null && !((S.day || {})[id] || {})[f]) Object.assign(out, mark(id, f, 1)); }
+    else if (c === 'plans') { set(`own/${f}/plans/${id}`, v); if (id >= today()) Object.assign(out, mark(id, f, v && v.v === 'no' ? 'r' : null)); }
     else if (c === 'locations') set(`own/${id}/loc`, v);
     else if (c === 'notifications') { const to = (v || (S.notifications || {})[id] || {}).to; if (to) set(to === 'boss' ? 'boss/notes/' + id : `priv/${to}/notes/${id}`, v); }
     else if (c === 'reads') set((id === 'admin' ? 'adm/reads' : id === 'prorab' ? 'boss/reads' : `priv/${id}/reads`) + tail, v);
@@ -258,7 +261,7 @@ async function setAccount(old, neu, self) {
 }
 async function dropAccount(c) { try { const a = await acc('signInWithPassword', mail(c)); await acc('delete', { idToken: a.idToken }); } catch { /* akkaunt qolsa ham roli yo'q: hech narsa ko'ra olmaydi */ } }
 async function saveCreds(key, neu, extra = {}) {
-  const old = ((key === 'admin' || key === 'bot' ? (R.adm || {}).creds : (R.boss || {}).creds) || {})[key], a = await setAccount(old, neu, key === U.key), moved = old && old.uid && old.uid !== a.localId;
+  const old = ((key === 'admin' ? (R.adm || {}).creds : (R.boss || {}).creds) || {})[key], a = await setAccount(old, neu, key === U.key), moved = old && old.uid && old.uid !== a.localId;
   if (key === U.key) { if (moved) closeStream(); else saveSess(mkSess(key, a)); }
   await commitDb({ ...extra, [credPath(key)]: { login: neu.login, pass: neu.pass, uid: a.localId }, ['roles/' + a.localId]: key, ...(moved ? { ['roles/' + old.uid]: null } : {}) });
   if (outbox.length) { if (!streams.size) openStream(); return; }   // internet uzildi: o'zi keyin yetib boradi
@@ -378,40 +381,6 @@ async function syncClock() {
     if (typeof t === 'number') { const o = t - (a + b) / 2; clockOffset = Math.abs(o) > 5000 ? o : 0; }
   } catch { /* server vaqti olinmasa telefon soati ishlatiladi */ }
 }
-
-/* ---------- baza qoidalari: Firebase -> Realtime Database -> Rules ---------- */
-const RULES = (() => {
-  const D = "root.child('samrafData", r = `${D}/roles/' + auth.uid).val()`, is = k => `auth != null && ${r} === ${k}`, any = `auth != null && ${D}/roles/' + auth.uid).exists() && ${r} !== 'bot'`;
-  const adm = is("'admin'"), me = is('$w'), bot = is("'bot'"), pr = `auth != null && ${D}/pub/leads/' + ${r}).val() === true`, prO = `${pr} && ${r} !== $w`, kassa = `${pr} && ${D}/pub/settings/prorabKassa').val() !== false`, kasO = `${kassa} && ${r} !== $w`;   // pr — admin huquqi berilgan ishchi, prO — birovning yozuvini o'zgartirayotgan admin
-  const mine = `(!data.exists() && newData.child('from').val() === ${r} || data.child('from').val() === ${r} && !newData.exists())`;   // o'z nomidan yozadi, faqat o'zinikini o'chiradi
-  const job = `auth != null && ${D}/boss/orders/' + $o + '/workers/' + ${r}).exists() && (newData.val() === 'progress' || newData.val() === 'ready')`;
-  const W = x => ({ '.write': x }), B = { '.read': bot };
-  return { rules: {
-    samrafData: {
-      '.read': adm, '.write': adm,
-      roles: { $uid: { '.read': 'auth != null && auth.uid === $uid', '.write': `${pr} && data.val() !== 'admin' && newData.val() !== 'admin' && data.val() !== 'bot' && newData.val() !== 'bot'` } },
-      pub: { '.read': any, settings: B, workplace: W(pr), names: { ...W(pr), ...B }, tools: W(pr), reports: { $id: W(`${pr} || ${any} && ${mine}`) }, group: { $m: W(`${any} && ${mine}`) } },
-      own: { '.read': pr, $w: {
-        '.read': me,
-        att: { '.write': prO, $d: { ...B, shifts: { $s: {
-          '.write': `${me} && !data.exists() && newData.child('in').isNumber() && newData.child('in').val() <= now + 300000 && newData.child('in').val() >= now - 172800000 && !newData.child('out').exists() && !newData.child('manual').exists()`,
-          out: W(`${me} && !data.exists() && newData.isNumber() && newData.val() >= data.parent().child('in').val() && newData.val() <= now + 300000`), far: W(`${me} && !data.exists() && newData.isNumber()`) } } } },
-        plans: { '.write': prO, $d: B }, loc: W(me), dmp: { $m: W(`(${me} || ${pr}) && ${mine}`) },
-        req: { '.write': prO, $q: W(`${me} && !data.exists() && newData.child('status').val() === 'pending' && newData.child('workerId').val() === $w`) } } },
-      priv: { $w: {
-        '.read': me, reads: W(me), dma: { $m: W(`${me} && ${mine}`) }, pay: W(kasO), ops: W(kasO),
-        notes: { $n: W(`${pr} && !data.exists() && newData.child('from').val() === ${r}`) }, jobs: { $o: { '.write': pr, status: W(job) } } } },
-      money: { '.read': kassa, pay: { $w: W(kasO) }, orders: W(kassa), cash: { $c: W(`${kassa} && data.child('workerId').val() !== ${r} && newData.child('workerId').val() !== ${r}`) } },
-      boss: { '.read': pr, bot: { ...B, ...W(bot) }, workers: W(pr), materials: W(pr), creds: W(pr), orders: { '.write': pr, $o: { status: W(job) } }, notes: { $n: W(`${any} && !data.exists() && newData.child('from').val() === ${r}`) } },
-      adm: { tg: B }
-    },
-    samrafMedia: { _clock: { '.read': any, '.write': any }, $id: {
-      '.read': any, '.write': `${any} && !newData.exists() && (${r} === 'admin' || ${D}/pub/leads/' + ${r}).val() === true || data.child('info/by').val() === ${r})`,
-      chunks: W(`${any} && !root.child('samrafMedia/' + $id + '/info').exists()`), info: W(`${any} && !data.exists() && newData.child('by').val() === ${r}`) } },
-    samrafBackup: { '.read': adm, '.write': adm },
-    samrafRules: { v2: { '.read': true } }     // bo'sh joy: ilova shu orqali yangi qoidalar qo'yilganini biladi
-  } };
-})();
 
 /* ---------- himoyani birinchi marta yoqish (faqat boshliq) ---------- */
 const openGet = async p => { const r = await http(`${DB_ROOT}/${p}.json`, {}, 60000); if (r.status === 401 || r.status === 403) return undefined; if (!r.ok) throw bad(r); return r.json(); };   // kirmasdan o'qib ko'rish
@@ -595,7 +564,7 @@ const mapUrl = o => 'https://www.google.com/maps/search/?api=1&query=' + (o.gps 
 function note(to, text, view) { const id = uid('n'); return { ['notifications/' + id]: { to, text, view: view || '', from: U.key, ts: now() } }; }
 const forMe = n => { const r = (S.reads || {})[U.key] || {}; return n.from !== U.key && (n.to === U.key || (n.to === 'boss' && isBoss())) && n.ts > (r.clr || 0) && !(r.hid || {})[n.id]; };
 /* bildirishnoma ichidagi ism yozilgan paytdagi ism: ishchi nomi o'zgarsa, yangisi ko'rsatiladi */
-const noteText = n => n.to === 'boss' && worker(n.from) ? String(n.text).replace(/^.*?(?= ishga keldi| 2-smenani boshladi| ishdan ketdi| bugun ishga | atchot yubordi|: )/, () => nameOf(n.from)) : String(n.text);
+const noteText = n => n.to === 'boss' && worker(n.from) ? String(n.text).replace(/^.*?(?= ishga keldi| 2-smenani boshladi| ishdan ketdi| ish joyidan chiqdi| ish joyiga qaytdi| bugun ishga | atchot yubordi|: )/, () => nameOf(n.from)) : String(n.text);
 const myNotes = () => list(S.notifications).filter(forMe).sort((a, b) => b.ts - a.ts);
 const readTs = k => (((S.reads || {})[U.key]) || {})[k] || 0;
 const pair = (a, b) => [a, b].sort().join('__');
@@ -805,7 +774,7 @@ function go(id) {
   if (!same) scrollTo(0, 0);
   if (!tabs().some(t => t.id === id) && !guard) { history.pushState({ g: 1 }, ''); guard = true; }
   if (id === 'sozlama') fillSettings();
-  id === 'bugun' ? gpsStart() : gpsStop();
+  gpsWant() ? gpsStart() : gpsStop();
   render(true);
 }
 const goBack = () => go(tabs().some(t => t.id === lastTab) ? lastTab : tabs()[0].id);
@@ -1123,49 +1092,55 @@ VIEWS.ishchilar = el => {
 
 /* admin huquqi berish: boshliq belgilagan ishchida boshqaruv oynalari ochiladi */
 const tgl = (on, act, id, t, sub) => `<button class="switch li" role="switch" aria-checked="${on}" data-act="${act}" data-id="${id}">${id ? ava(id) : ''}<span><b>${t}</b><small>${sub}</small></span><i></i></button>`;
-const leadsHtml = () => shield === 'old' || shield === 'open' ? `<div class="card stack"><p>Bu imkoniyat ishlashi uchun Firebase’dagi qoidalarni bir marta yangilash kerak.</p><button class="btn hot big" data-act="shield">${ic('lock-keyhole')}<span>Yangilash</span></button></div>` : `<p class="mut">Yoqilgan ishchi davomat, zakaz, zayavka, ombor va ishchilarni siz kabi boshqaradi. O‘z davomati va zayavkasini o‘zi o‘zgartira olmaydi.</p>
+const leadsHtml = () => `<p class="mut">Yoqilgan ishchi davomat, zakaz, zayavka, ombor va ishchilarni siz kabi boshqaradi. O‘z davomati va zayavkasini o‘zi o‘zgartira olmaydi.</p>
   ${workersOn().length ? `<div class="card list" style="--in-l:68px">${workersOn().map(w => tgl(isLead(w.id), 'lead', w.id, esc(w.name), esc(w.position || 'Ishchi'))).join('')}</div>` : '<p class="mut">Avval ishchi qo‘shing.</p>'}
   <div class="card">${tgl(cfg('prorabKassa'), 'leadKassa', '', 'Kassani ham ko‘rsin', 'Pul bo‘limi, zakaz summalari va hamma ishchilarning oyligi')}</div>`;
 
 function fillSettings() {
-  const f = $('#authForm'), a = S.auth || {}, adm = U.role === 'admin', g = (R.adm || {}).tg || {}, F2 = $('#tgForm');
+  const f = $('#authForm'), a = S.auth || {}, adm = U.role === 'admin';
   for (const k in a) if (f[k]) f[k].value = a[k];
-  f.hidden = F2.hidden = $('#rulesCard').hidden = !adm; $('.form-err', f).hidden = $('.form-err', F2).hidden = true;
-  F2.elements.token.value = g.token || ''; F2.elements.chat.value = g.chat || '';
+  f.hidden = $('#rulesCard').hidden = !adm; $('.form-err', f).hidden = true;
   $$('[data-set]').forEach(i => { i.checked = !!cfg(i.dataset.set); });
 }
 const deviceHtml = () => {
   const np = 'Notification' in window ? Notification.permission : 'none', inst = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   return `<div class="card stack"><h3>Shu telefon</h3>${np === 'granted' ? '<p class="ok">Bildirishnomalar yoqilgan</p>' : np === 'denied' ? '<p class="warn">Bildirishnomalar telefon sozlamasida taqiqlangan</p>' : np === 'default' ? `<button class="btn" data-act="askNotif">${ic('bell')}<span>Bildirishnomalarni yoqish</span></button>` : ''}${inst ? '' : `<button class="btn" data-act="install">${ic('smartphone')}<span>Telefonga o‘rnatish</span></button>`}<button class="btn" data-act="refresh">${ic('refresh-cw')}<span>Ma’lumotni yangilash</span></button></div>`;
 };
-const shieldHtml = () => shield === 'ok'
-  ? `<div class="empty">${ic('lock-keyhole')}<b>Himoya yoqilgan</b>Baza begonalarga yopiq.</div><div class="card"><p>Ishchilarning login va paroli “Ishchilar” bo‘limida turadi.</p></div><button class="btn hot big" data-act="noteGo" data-v="ishchilar">${ic('users')}<span>Ishchilarga o‘tish</span></button>`
-  : `${shield === 'old' ? '<p class="mut">Admin huquqi va Telegram bot uchun bazaga yangi qoidalar kerak. Bir marta qilinadi, ma’lumotlar o‘zgarmaydi.</p>' : ''}<div class="card"><h3>1. Qoidalarni nusxalang</h3><button class="btn hot big" data-act="copyRules">${ic('clipboard-list')}<span>Nusxalash</span></button></div>
-  <div class="card stack"><h3>2. Firebase’ga qo‘ying</h3><p>Rules bo‘limidagi eski yozuvni to‘liq o‘chiring, nusxani qo‘ying va <b>Publish</b> tugmasini bosing.</p><a class="btn" target="_blank" rel="noopener" href="https://console.firebase.google.com/project/${PROJECT}/database/${PROJECT}-default-rtdb/rules">${ic('database')}<span>Rules bo‘limini ochish</span></a></div>
-  <div class="card stack"><h3>3. Tekshiring</h3><p>Ilova qoidalar to‘g‘ri qo‘yilganini tekshiradi.</p><button class="btn" data-act="checkShield">${ic('lock-keyhole')}<span>Tekshirish</span></button></div>`;
-function shieldBanner() {
-  const b = $('#banner'); if (!U || U.role !== 'admin') return; b.hidden = shield !== 'open' && shield !== 'old';
-  if (!b.hidden) b.innerHTML = `<p>${shield === 'old' ? 'Admin huquqi va Telegram bot uchun baza qoidalarini yangilang.' : 'Baza hali ochiq: himoyaning oxirgi qadami qoldi.'}</p><button class="btn hot" data-act="shield">Davom etish</button>`;
-}
-const shieldCard = () => U.role !== 'admin' ? '' : `<div class="card stack"><h3>Baza himoyasi</h3><p class="${shield === 'ok' ? 'ok' : shield ? 'warn' : 'mut'}">${shield === 'ok' ? 'Yoqilgan, begonalar kira olmaydi' : shield === 'old' ? 'Yoqilgan, lekin qoidalarni yangilash kerak' : shield ? 'Baza hali ochiq' : 'Tekshirilmagan'}</p>${shield === 'ok' ? '' : `<button class="btn" data-act="shield">${ic('lock-keyhole')}<span>${shield === 'old' ? 'Qoidalarni yangilash' : 'Himoyani yoqish'}</span></button>`}</div>`;
-VIEWS.sozlama = () => { if (U.key === 'admin') put($('#tgState'), tgState()); put($('#deviceCard'), `<div class="stack">${shieldCard()}${deviceHtml()}<div class="card stack"><h3>Ma’lumotlar</h3><p class="${syncState === 'on' ? 'ok' : syncState === 'busy' ? 'mut' : 'warn'}">${syncState === 'on' ? 'Hamma telefonlar bilan ulangan' : syncState === 'busy' ? 'Yangilanmoqda' : SYNC_ERR[syncState]}</p><button class="btn" data-act="backup">${ic('database')}<span>Zaxira nusxani yuklab olish</span></button>${U.role === 'admin' ? `<button class="btn" data-act="cleanMedia">${ic('trash-2')}<span>30 kundan eski media fayllarni tozalash</span></button>` : ''}${U.role === 'admin' && localStorage.getItem('sr_workers_v4') ? `<button class="btn" data-act="importOld">${ic('download')}<span>Eski ilovadagi ma’lumotni ko‘chirish</span></button>` : ''}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button></div>`); };
+function shieldBanner() { const b = $('#banner'); if (!U || U.role !== 'admin') return; b.hidden = shield !== 'open'; if (!b.hidden) b.innerHTML = '<p>Baza himoyasi o‘chiq. Ilovani qilib bergan odamga ayting.</p>'; }
+VIEWS.sozlama = () => put($('#deviceCard'), `<div class="stack">${deviceHtml()}<div class="card stack"><h3>Ma’lumotlar</h3><p class="${syncState === 'on' ? 'ok' : syncState === 'busy' ? 'mut' : 'warn'}">${syncState === 'on' ? 'Hamma telefonlar bilan ulangan' : syncState === 'busy' ? 'Yangilanmoqda' : SYNC_ERR[syncState]}</p><button class="btn" data-act="backup">${ic('database')}<span>Zaxira nusxani yuklab olish</span></button>${U.role === 'admin' ? `<button class="btn" data-act="cleanMedia">${ic('trash-2')}<span>30 kundan eski media fayllarni tozalash</span></button>` : ''}${U.role === 'admin' && localStorage.getItem('sr_workers_v4') ? `<button class="btn" data-act="importOld">${ic('download')}<span>Eski ilovadagi ma’lumotni ko‘chirish</span></button>` : ''}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button></div>`);
 
-/* ---------- Telegram bot ----------
-   Token faqat adm/tg da (boshliq va bot akkaunti o'qiydi). Soat 08:00 dagi xabarni GitHub'dagi .github/bot.mjs yuboradi */
-const REPO = 'abdhikmatilloxon2009-hub/SamRaf-Davomat';
-async function tgSend(token, chat, text) {   // xato bo'lsa matnini qaytaradi
-  let r, d; try { r = await http(`https://api.telegram.org/bot${token}/sendMessage`, { method: 'POST', body: new URLSearchParams({ chat_id: chat, text }) }); d = await r.json(); } catch { return 'Telegramga ulanib bo‘lmadi. Internetni tekshirib, qayta bosing.'; }
-  if (d.ok) return ''; const e = String(d.description || '');
-  return r.status === 401 || r.status === 404 ? 'Token noto‘g‘ri. BotFather bergan tokenni qayta nusxalang.' : /chat not found/i.test(e) ? 'Gruppa topilmadi. ID raqamini va bot gruppaga qo‘shilganini tekshiring.' : /kicked|not a member|blocked/i.test(e) ? 'Bot gruppadan chiqarilgan, uni qayta qo‘shing.' : /rights|administrator/i.test(e) ? 'Bot yozish huquqiga ega emas. Uni gruppa yoki kanalda admin qiling.' : 'Telegram javobi: ' + e;
+/* ---------- Telegram ----------
+   Keldi-ketdi xabarini ishchining o'z telefoni yuboradi. Bot tokeni bazada, pub/settings/tg da: uni bu ochiq repoga yozmang */
+const LS_TG = 'samraf_davomat_tg_v1'; let tgq = lsGet(LS_TG, []), tgBusy = false;
+function tg(text) { if (!cfg('tg')) return; tgq.push({ t: Date.now(), text }); lsSet(LS_TG, tgq); tgFlush(); }
+async function tgSend(g, text) {             // '' yuborildi, 'off' keyinroq qayta urinish kerak, boshqasi rad javobi
+  try { const r = await http(`https://api.telegram.org/bot${g.token}/sendMessage`, { method: 'POST', keepalive: true, body: new URLSearchParams({ chat_id: g.chat, text }) }, 20000); return r.ok ? '' : r.status === 429 || r.status >= 500 ? 'off' : 'rad ' + r.status; } catch { return 'off'; }
 }
-/* oxirgi ish kunida bot tekshirgan bo'lishi kerak; bo'lmasa GitHub'dagi jadval to'xtagan */
-const botLate = () => { const b = (R.boss || {}).bot || {}; let d = today(); if (now() < at(d, cfg('workStart')) + 36e5) d = addDays(d, -1); while (wday(d) === 0) d = addDays(d, -1); return !!b.ts && dkey(b.ts) < d; };
-const tgState = () => { const g = (R.adm || {}).tg, b = (R.boss || {}).bot || {}, when = b.ts && `${dkey(b.ts) === today() ? 'bugun' : dName(dkey(b.ts))}, ${hm(b.ts)}`;
-  return !g ? '<p class="mut">Ulanmagan</p>' : !b.ts ? `<p class="warn">Bot tayyor, oxirgi qadam qoldi: GitHub’ga ulash.</p><button type="button" class="btn" data-act="tgLink">${ic('lock-keyhole')}<span>GitHub’ga ulash</span></button>` : botLate() ? `<p class="warn">Bot to‘xtab qolgan. Oxirgi tekshiruv: ${when}. GitHub’da Enable workflow yoki Run workflow tugmasini bosing.</p><a class="btn" target="_blank" rel="noopener" href="https://github.com/${REPO}/actions/workflows/telegram.yml">${ic('send')}<span>GitHub’ni ochish</span></a>` : `<p class="ok">Ulangan. Oxirgi tekshiruv: ${when}</p>`; };
-const tgLinkHtml = () => `<p class="mut">Ertalab hamma telefon yopiq bo‘lsa ham xabar borishi uchun bot GitHub’da ishlaydi. Unga bitta maxfiy kalit kerak, bir marta qo‘yiladi.</p>
-  <div class="card stack"><h3>1. Kalitni nusxalang</h3><button class="btn hot big" data-act="tgKey">${ic('copy')}<span>Kalitni nusxalash</span></button></div>
-  <div class="card stack"><h3>2. GitHub’ga qo‘ying</h3><p><b>Name</b> ga <b>SAMRAF_BOT</b> deb yozing. <b>Secret</b> ga nusxani qo‘ying va <b>Add secret</b> ni bosing.</p><a class="btn" target="_blank" rel="noopener" href="https://github.com/${REPO}/settings/secrets/actions/new">${ic('lock-keyhole')}<span>GitHub’ni ochish</span></a></div>
-  <div class="card stack"><h3>3. Sinab ko‘ring</h3><p><b>Run workflow</b> ni bosing, keyin ochilgan yashil <b>Run workflow</b> ni bosing. Bir daqiqada Telegramga xabar keladi.</p><a class="btn" target="_blank" rel="noopener" href="https://github.com/${REPO}/actions/workflows/telegram.yml">${ic('send')}<span>Sinash sahifasi</span></a></div>`;
+async function tgFlush() {                   // internet yo'q paytdagi xabarlar navbatda turadi, bir kundan eskisi tashlanadi
+  if (tgBusy || !tgq.length) return; tgBusy = true;
+  try { while (tgq.length && cfg('tg')) { const m = tgq[0]; if (Date.now() - m.t < 864e5 && await tgSend(cfg('tg'), m.text) === 'off') break; tgq.shift(); lsSet(LS_TG, tgq); } } finally { tgBusy = false; }
+}
+/* boshliqqa bir marta beriladigan havola: …/#tg=token~kanal */
+function tgHash() { const h = /^#tg=(\d+:[\w-]+)~(-?\d+)$/.exec(location.hash); if (h) { try { sessionStorage.setItem('tg', JSON.stringify({ token: h[1], chat: h[2] })); } catch { /* saqlanmadi */ } history.replaceState(null, '', location.pathname); } }
+tgHash(); addEventListener('hashchange', tgHash);
+async function tgLink() {
+  let g; try { g = JSON.parse(sessionStorage.getItem('tg')); } catch { /* yo'q */ } if (!g || !U || !synced) return; sessionStorage.removeItem('tg');
+  if (U.role !== 'admin') return toast('Bu havolani boshliq ochadi', 'err');
+  const e = await tgSend(g, 'SamRaf Davomat ulandi. Ishchilarning keldi-ketdisi shu yerga yoziladi.'); if (e) return toast(e === 'off' ? SYNC_ERR.off : 'Telegram qabul qilmadi, havolani qayta so‘rang', 'err');
+  commit({ 'settings/tg': g }); chime('ok'); toast('Telegram ulandi');
+}
+/* 08:00 da kelmaganlar: ish boshlangach ilovasi ochiq turgan birinchi telefon yozadi ('sent' belgisi), qolganlari jim */
+const putMark = async (d, w) => { const [k, v] = Object.entries(mark(d, w, 1, U.key))[0]; return (await db('samrafData/' + k, { method: 'PUT', body: JSON.stringify(v) })).ok; };
+function markMe() {                          // kelgan ishchi belgisini qo'yadi; yozuvning o'ziga qo'shilmaydi, chunki belgi bor bo'lsa baza butun yozuvni rad etadi
+  const d = today(), k = d + U.key; if (!isCrew() || local.mark === k || !synced || syncState !== 'on' || outbox.length || ((S.day || {})[d] || {})[U.key] || !dayInfo(d, U.key).shifts.length) return;
+  local.mark = k; lsSet(LS_LOCAL, local); putMark(d, U.key).catch(() => { local.mark = ''; });
+}
+async function tgAbsent() {
+  const d = today(), s = at(d, cfg('workStart')), t = now(), K = (S.day || {})[d] || {}; if (!cfg('tg') || !synced || syncState !== 'on' || outbox.length || local.abs === d || K.sent || wday(d) === 0 || t < s + 6e4 + (U.role === 'admin' ? 15e3 : isBoss() ? 8e3 : 0) || t > s + 4 * 36e5) return;
+  local.abs = d; lsSet(LS_LOCAL, local); const L = isBoss() ? absent() : workersOn().filter(w => !K[w.id] && !(w.startDate > d));
+  if (!L.length) return; let ok = false; try { ok = await putMark(d, 'sent'); } catch { local.abs = ''; }
+  if (ok) tg(`❗️ Soat ${t < s + 3e5 ? cfg('workStart') + ' da' : hm(t) + ' gacha'} ishga kelmadi (${L.length} kishi):\n${L.map(w => '• ' + w.name).join('\n')}`);
+}
 
 /* ---------- chek va vedomost ---------- */
 let paperText = '', paperName = '';
@@ -1291,15 +1266,26 @@ const getPos = () => new Promise((ok, no) => navigator.geolocation ? navigator.g
 /* kuzatuv yoqilgan bo'lsa oxirgi 15 soniyadagi nuqta, bo'lmasa yangi so'rov */
 const workPos = () => { const g = () => ({ lat: +G.lat.toFixed(6), lng: +G.lng.toFixed(6), acc: Math.round(G.acc) }), old = G ? Date.now() - G.ts : 1e9; return old < 15000 ? Promise.resolve(g()) : old < 60000 ? Promise.race([getPos(), sleep(6000).then(g)]) : getPos(); };
 const gpsErr = e => e.code === 1 ? 'Telefon sozlamasida SamRaf uchun joylashuvga ruxsat bering' : e.code === 0 ? 'Bu telefonda GPS ishlamaydi' : 'GPS joyni topa olmadi. Ochiqroq joyga chiqib, qayta bosing';
+const gpsWant = () => isCrew() && !document.hidden && (view === 'bugun' || !!openShift(U.key));   // smena ochiq bo'lsa, qaysi oynada bo'lsa ham kuzatiladi
 async function gpsStart() {
   if (gWatch !== null || !navigator.geolocation || !isCrew()) return;
   let st = 'prompt'; try { st = (await navigator.permissions.query({ name: 'geolocation' })).state; } catch { /* eski brauzer */ }
-  if ((st !== 'granted' && !G) || view !== 'bugun' || gWatch !== null) return;
+  if (st !== 'granted' && !G && !openShift(U.key) || !gpsWant() || gWatch !== null) return;
   gWatch = navigator.geolocation.watchPosition(p => { G = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, ts: Date.now() }; gErr = ''; drawGps(); track(); }, e => { gErr = gpsErr(e); drawGps(); }, { enableHighAccuracy: true, maximumAge: 8000, timeout: 30000 });
 }
 function gpsStop() { if (gWatch !== null) { navigator.geolocation.clearWatch(gWatch); gWatch = null; } }
+/* ish paytida radiusdan chiqsa (va qaytsa) boshliqqa va Telegramga xabar. GPS adashishi mumkin: chetda bo'lsa 10 soniyadan keyin qayta o'lchanadi (yangi nuqta kelmasa, oxirgisi hisob) */
+let zoneT = 0;
+function zone(sure) {
+  const os = openShift(U.key), n = os && nearest(G, U.key); if (!n || G.acc > 150) return;
+  const r = n.radius || 150, slack = Math.max(30, Math.min(G.acc || 0, 100)), was = local.away === os.shift.id, t = now(), msg = (a, icon, b) => { commit({ ['locations/' + U.key]: { lat: +G.lat.toFixed(6), lng: +G.lng.toFixed(6), ts: t }, ...note('boss', `${U.name} ${a}: ${hm(t)}, ${b}`, 'davomat') }); tg(`${icon} ${U.name} ${a}\n${hm(t)}, ${b}`); };
+  if (was ? n.d > r : n.d <= r + slack) { clearTimeout(zoneT); zoneT = 0; return; }
+  if (was) { local.away = ''; lsSet(LS_LOCAL, local); return msg('ish joyiga qaytdi', '↩️', n.name); }
+  if (!sure && n.d < r + 250) { if (!zoneT) zoneT = setTimeout(async () => { zoneT = 0; try { const g = await Promise.race([getPos(), sleep(6000)]); if (U && !document.hidden) { if (g) G = { ...g, ts: Date.now() }; zone(true); } } catch { /* keyingi nuqtada qayta tekshiriladi */ } }, 10000); return; }
+  clearTimeout(zoneT); zoneT = 0; local.away = os.shift.id; lsSet(LS_LOCAL, local); msg('ish joyidan chiqdi', '⚠️', `${n.name}dan ${distText(n.d)} uzoqda`); toast('Ish joyidan chiqdingiz. Boshliqqa xabar yuborildi', 'note');
+}
 function track() {                          // ish vaqtida oxirgi joylashuvni yangilab turish
-  if (!openShift(U.key)) return;
+  if (!openShift(U.key)) return; zone();
   const l = (S.locations || {})[U.key];
   if (!l || now() - l.ts > 6e5 && meters(l, G) > 30 || meters(l, G) > 200 && now() - l.ts > 6e4) commit({ ['locations/' + U.key]: { lat: +G.lat.toFixed(6), lng: +G.lng.toFixed(6), ts: now() } });
 }
@@ -1364,6 +1350,7 @@ async function checkIn(d, btn) {
     if (!inside(n)) { btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); chime('alarm'); return toast(`Ish joyidan ${distText(n.d)} uzoqdasiz. ${n.radius} m ichida bo‘lsangiz bosiladi.`, 'err'); }
     const t = now(), date = dkey(t), first = !dayInfo(date, U.key).shifts.length, late = first ? lateAt(date, t, U.key) : 0;
     commit({ [`attendance/${date}/${U.key}/shifts/${uid('s')}`]: { in: t, place: n.name, gpsIn: g }, ['locations/' + U.key]: { lat: g.lat, lng: g.lng, ts: t }, ...note('boss', `${U.name} ${first ? 'ishga keldi' : '2-smenani boshladi'}: ${hm(t)}, ${n.name}${late ? `, ${lateText(late)}` : ''}`, 'davomat') });
+    tg(`✅ ${U.name} ${first ? 'ishga keldi' : '2-smenani boshladi'}\n${hm(t)}${late ? `, ${lateText(late)}` : ''}\n${n.name}`);
     chime('ok'); navigator.vibrate && navigator.vibrate(60); toast('Ish vaqti boshlandi. Omad!'); setTimeout(sparks, 60);
   } catch (e) { gErr = gpsErr(e); toast(gErr, 'err'); }
   finally { btn.classList.remove('busy'); btn.disabled = false; drawGps(); gpsStart(); }
@@ -1371,8 +1358,9 @@ async function checkIn(d, btn) {
 function checkOut() {
   const os = openShift(U.key); if (!os) return;
   ask(`Ishni tugatasizmi? Bugun ${hText(os.info.hours)} ishladingiz, bu ${os.info.stavka} kun.`, 'Ha, ketdim', async () => {
-    const t = now(), k = `attendance/${os.date}/${U.key}/shifts/${os.shift.id}`;
+    const t = now(), k = `attendance/${os.date}/${U.key}/shifts/${os.shift.id}`, last = G && Date.now() - G.ts < 6e5 && nearest(G, U.key);
     commit({ [k + '/out']: t, ...note('boss', `${U.name} ishdan ketdi: ${hm(t)}, ${hText(os.info.hours)}, ${os.info.stavka} kun`, 'davomat') });
+    tg(`🏁 ${U.name} ishdan ketdi\n${hm(t)}, ${hText(os.info.hours)} ishladi${last && !inside(last) ? `\nIsh joyidan ${distText(last.d)} uzoqda bosdi` : ''}`);
     $('#banner').hidden = true; chime('ok'); toast('Ish kuni yozildi. Yaxshi dam oling!');
     try { const g = await workPos(), n = nearest(g, U.key), p = { ['locations/' + U.key]: { lat: g.lat, lng: g.lng, ts: now() } }; if (n && !inside(n)) p[k + '/far'] = Math.round(n.d); commit(p); } catch { /* GPSsiz ham ketish yoziladi */ }
   });
@@ -1630,18 +1618,14 @@ const A = {
   shareCreds: d => { const w = worker(d.id); share(`SamRaf Davomat ilovasi\n${location.origin + location.pathname}\nLogin: ${w.login}\nParol: ${w.pass}`, 'SamRaf Davomat'); },
   leads: () => openDyn('Admin huquqi berish', leadsHtml),
   leadKassa: () => commit({ 'settings/prorabKassa': !cfg('prorabKassa') }),
-  lead: d => { const on = !isLead(d.id), n = nameOf(d.id); if (shield !== 'ok') return checkShield().then(net => net ? shield === 'ok' && A.lead(d) : toast(SYNC_ERR.off, 'err'));
+  lead: d => { const on = !isLead(d.id), n = nameOf(d.id); if (shield !== 'ok') return checkShield().then(net => net && shield === 'ok' ? A.lead(d) : toast(net ? 'Hozircha ishlamaydi: baza hali yangilanmagan' : SYNC_ERR.off, 'err'));
     ask(on ? `${n} admin bo‘lsinmi? U ishchilar, zakazlar va davomatni boshqaradi${cfg('prorabKassa') ? ', kassa va hamma oyliklarni ko‘radi' : ''}.` : `${n}dan admin huquqi olinsinmi? U oddiy ishchi bo‘lib qoladi.`, on ? 'Huquq berish' : 'Olib qo‘yish', () => { commit({ ['leads/' + d.id]: on || null, ...note(d.id, on ? 'Boshliq sizga admin huquqini berdi' : 'Admin huquqingiz olindi', on ? 'davomat' : 'bugun') }); toast(on ? `${n} endi admin` : 'Admin huquqi olindi'); }); },
   delWorker: d => ask(`${nameOf(d.id)} o‘chirilsinmi? U endi ilovaga kira olmaydi, eski hisoblari saqlanadi.`, 'O‘chirish', () => { const p = { [`workers/${d.id}/deleted`]: true, ...((S.leads || {})[d.id] && !isCrew() ? { ['leads/' + d.id]: null } : {}) }, c = ((R.boss || {}).creds || {})[d.id]; Object.entries(S.orders || {}).forEach(([o, v]) => { if ((v.workers || {})[d.id] && isLive(v)) p[`orders/${o}/workers/${d.id}`] = null; }); commitDb({ ...toDb(p), ...(c ? { [credPath(d.id)]: null, ['roles/' + c.uid]: null } : {}) }).then(() => { if (c && !outbox.length) dropAccount(c); }); toast('Ishchi o‘chirildi'); }),
   /* sozlama */
   askNotif: async () => { const r = await Notification.requestPermission(); render(true); if (r === 'granted') { toast('Bildirishnomalar yoqildi'); sysNote('SamRaf Davomat', 'Bildirishnomalar shu ko‘rinishda keladi'); } },
   install: () => { if (installEv) { installEv.prompt(); installEv = null; } else openDyn('Telefonga o‘rnatish', () => '<div class="card"><h3>iPhone</h3><p>Safari’da oching, pastdagi “Ulashish” tugmasini bosing, “Bosh ekranga qo‘shish”ni tanlang.</p></div><div class="card"><h3>Android</h3><p>Chrome’da oching, o‘ng yuqoridagi uch nuqtani bosing, “Ilovani o‘rnatish”ni tanlang.</p></div>'); },
   refresh: () => reload().then(ok => toast(ok ? 'Ma’lumotlar yangilandi' : SYNC_ERR[syncState] || SYNC_ERR.off, ok ? '' : 'err')),
-  shield: () => openDyn(shield === 'old' ? 'Qoidalarni yangilash' : 'Bazani himoyalash', shieldHtml),
-  tgLink: () => openDyn('GitHub’ga ulash', tgLinkHtml),
-  tgKey: async () => { const c = ((R.adm || {}).creds || {}).bot; if (!c) return toast('Avval “Saqlash va sinash”ni bosing', 'err'); try { await navigator.clipboard.writeText(`${c.login}:${c.pass}`); toast('Kalit nusxalandi'); } catch { toast('Nusxa olinmadi', 'err'); } },
-  copyRules: async () => { const t = JSON.stringify(RULES, null, 1); try { await navigator.clipboard.writeText(t); toast('Qoidalar nusxalandi'); } catch { share(t, 'Rules'); } },
-  checkShield: async (d, b) => { b.classList.add('busy'); const net = await checkShield(); b.classList.remove('busy'); if (!net) return toast(SYNC_ERR.off, 'err'); toast(shield === 'ok' ? 'Himoya yoqildi' : `${shield === 'old' ? 'Eski qoidalar turibdi' : 'Baza hali ochiq'}. Rules qo‘yilib, Publish bosilganini tekshiring.`, shield === 'ok' ? '' : 'err'); },
+
   backup: () => saveFile(`SamRaf_zaxira_${today()}.json`, JSON.stringify(S, null, 1), 'application/json'),
   cleanMedia: () => ask('30 kundan eski rasm, video va ovozli xabarlar bazadan o‘chirilsinmi? Qaytarib bo‘lmaydi.', 'O‘chirish', () => { const lim = now() - 30 * 864e5, p = {}, ids = new Set(); list(S.reports).forEach(r => { if (r.ts < lim && r.media) { p['reports/' + r.id] = null; ids.add(r.media); } }); const q = toDb(p); chatNodes(R).forEach(([c, o]) => list(o).forEach(m => { if (m.ts < lim && m.media) { q[`${c}/${m.id}`] = null; ids.add(m.media); } })); if (!ids.size) return toast('Eski media yo‘q'); commitDb(q); ids.forEach(dropMedia); toast(`${ids.size} ta fayl o‘chirildi`); }),
   importOld: () => ask('Shu telefondagi eski ilova ma’lumotlari (ishchi, zakaz, davomat, kassa) qo‘shilsinmi?', 'Ko‘chirish', () => {
@@ -1748,19 +1732,11 @@ const F = {
     }
     toast(same ? 'O‘zgarish yo‘q' : 'Yangi parol saqlandi'); document.activeElement.blur(); return false;
   },
-  async tgForm(f, E) {
-    const x = `${E.token.value} ${E.chat.value}`, token = (/\d{6,}:[\w-]{30,}/.exec(x) || [])[0], chat = (/(?:^|[\s:])(-?\d{5,}|@\w{4,})(?=\s|$)/.exec(x.replace(token || '', ' ')) || [])[1];
-    if (!token) return formErr(f, 'Bot tokenini to‘liq qo‘ying: raqamlar, ikki nuqta va harflar'); if (!chat) return formErr(f, 'Gruppa yoki kanal ID raqamini yozing, masalan -1001234567890');
-    formErr(f, ''); E.token.value = token; E.chat.value = chat;
-    const r = await tgSend(token, chat, '✅ SamRaf Davomat ulandi.\n\nIsh kunlari shu yerga yoziladi:\n• ' + cfg('workStart') + ' da kim kelmagani\n• kim qancha kechikib kelgani'); if (r) return formErr(f, r);
-    await commitDb({ 'adm/tg': { token, chat } }); if (!((R.adm || {}).creds || {}).bot) await saveCreds('bot', { login: 'bot-' + gen(), pass: gen() + gen() });
-    toast('Sinov xabari Telegramga yuborildi'); document.activeElement.blur(); render(true); if (!((R.boss || {}).bot || {}).ts) A.tgLink(); return false;
-  },
   async setupForm(f, E) {
     const a = E.adminPass.value.trim(); if (a.length < 8) return formErr(f, AUTH_ERR.WEAK_PASSWORD);
     formErr(f, ''); const b = $('#setupProg'); b.hidden = false;
     try { await runSetup(a, (n, of) => { b.textContent = `Akkauntlar tayyorlanmoqda: ${n}/${of}`; }); } finally { b.hidden = true; }
-    start('admin'); setTimeout(() => A.shield(), 350); return true;
+    start('admin'); return true;
   }
 };
 document.addEventListener('submit', e => { const f = e.target, h = F[f.getAttribute('id')];   // f.id ishlatilmaydi: formada name="id" maydoni bor
@@ -1780,7 +1756,7 @@ $('#loginForm').addEventListener('submit', async e => {
     catch (x) { if (x.code === 'OFF' || !await askSetup(login, pass)) no(authErr(x)); return; }
     sess = mkSess('', a); const r = await db('samrafData/roles/' + a.localId); if (!r.ok) throw bad(r); const key = await r.json();
     if (!key) { sess = null; if (!await askSetup(login, pass)) no('Bu login o‘chirilgan'); return; }
-    if (key === 'prorab' || key === 'bot') { sess = null; return no(key === 'bot' ? 'Bu login ilova uchun emas' : NO_PRORAB); }
+    if (key === 'prorab') { sess = null; return no(NO_PRORAB); }
     saveSess({ ...sess, key }); setUser(key); R = {}; S = compose();
     if (!await pullStateFromFirebase() || U && U.role === 'lead' && !await pullStateFromFirebase()) { const t = SYNC_ERR[syncState] || SYNC_ERR.off; if (U) { U = null; saveSess(null); no(t); } return; }
     $('#passInput').value = ''; start(key);
@@ -1854,8 +1830,11 @@ function incoming() {
   chime('msg'); toast(all.length > 3 ? `${all.length} ta yangi xabar bor` : l.t, 'note'); if (document.hidden) all.slice(-3).forEach(x => sysNote(x.h, x.t, x.v));
 }
 function housekeeping() {                    // baza shishib ketmasligi uchun eskilarini tozalash
-  if (!U || U.role !== 'admin' || !synced || syncState !== 'on' || outbox.length) return; const p = {}, ids = [], newest = o => list(o).sort((a, b) => b.ts - a.ts), X = R.priv || {}, B = R.boss || {}, M = R.money || {}, C = { ...B.creds, ...(R.adm || {}).creds }, pro = shield === 'ok' && C.prorab;
+  if (!U || U.role !== 'admin' || !synced || syncState !== 'on' || outbox.length) return; const p = {}, ids = [], newest = o => list(o).sort((a, b) => b.ts - a.ts), X = R.priv || {}, B = R.boss || {}, M = R.money || {}, C = { ...B.creds, ...(R.adm || {}).creds }, pro = shield === 'ok' && C.prorab, bot = C.bot, tg0 = (R.adm || {}).tg;
   if (pro) { p['boss/creds/prorab'] = null; delete C.prorab; }          // eski prorab logini: o'rniga ishchiga admin huquqi beriladi
+  if (tg0) { p['adm/tg'] = null; if (!cfg('tg') && tg0.token) p['pub/settings/tg'] = { token: tg0.token, chat: tg0.chat }; }
+  if (bot) { p['adm/creds/bot'] = null; delete C.bot; }                    // bot endi alohida akkauntsiz ishlaydi
+  for (const d in S.day) if (d < today()) for (const w in S.day[d]) Object.assign(p, mark(d, w, null));
   for (const l in S.leads) if (!activeWorker(l)) p['pub/leads/' + l] = null;
   newest(B.notes).slice(400).forEach(n => { p['boss/notes/' + n.id] = null; });
   for (const w in X) newest(X[w].notes).slice(100).forEach(n => { p[`priv/${w}/notes/${n.id}`] = null; });
@@ -1869,7 +1848,7 @@ function housekeeping() {                    // baza shishib ketmasligi uchun es
   for (const w of new Set([...Object.keys(X), ...Object.keys(want)])) for (const c of ['jobs', 'ops']) { const a = (X[w] || {})[c] || {}, b = (want[w] || {})[c] || {}; for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) if (!same(a[id], b[id])) p[`priv/${w}/${c}/${id}`] = b[id] || null; }
   for (const o in M.orders) if (!(B.orders || {})[o]) p['money/orders/' + o] = null;
   for (const w in B.workers) { const n = Object.fromEntries(NAME.filter(k => B.workers[w][k] !== undefined).map(k => [k, B.workers[w][k]])); if (!same(n, ((R.pub || {}).names || {})[w])) p['pub/names/' + w] = n; if (!same((M.pay || {})[w], (X[w] || {}).pay)) p[`priv/${w}/pay`] = (M.pay || {})[w] || null; }
-  if (Object.keys(p).length) commitDb(p).then(() => { if (pro && !outbox.length) dropAccount(pro); ids.forEach(dropMedia); });
+  if (Object.keys(p).length) commitDb(p).then(() => { if (!outbox.length) [pro, bot].forEach(c => c && dropAccount(c)); ids.forEach(dropMedia); });
 }
 
 /* ---------- har soniyada ---------- */
@@ -1878,6 +1857,7 @@ setInterval(() => {
   if (!U) return; const t = now(), min = hm(t);
   if (today() !== lastDay) { const o = lastDay; lastDay = today(); if (V.date === o) { V.date = lastDay; V.ym = lastDay.slice(0, 7); } if (V.wDate === o) { V.wDate = lastDay; V.wYm = lastDay.slice(0, 7); } render(); }
   if (min !== lastMin) { lastMin = min; const c = $('#clock'); if (c) c.textContent = min; if (view === 'davomat' && !document.hidden) render(); }
+  if (synced) { tgLink(); markMe(); tgAbsent(); }
   if (isBoss() && synced && local.gone !== today()) {                   // ish boshlandi: kim kelmaganini bir marta aytadi
     const G2 = absent().filter(w => !isMe(w.id)); if (G2.length || t > at(today(), cfg('workStart')) + 36e5) { local.gone = today(); lsSet(LS_LOCAL, local); }
     if (G2.length && t < at(today(), cfg('workStart')) + 36e5) { const x = `${cfg('workStart')} da kelmadi: ${G2.map(w => w.name).join(', ')}`; chime('alarm'); toast(x, 'note'); if (document.hidden) sysNote('Davomat', x, 'davomat'); }
@@ -1892,9 +1872,9 @@ setInterval(() => {
   if (due && Date.now() - alarmAt > 9e5) { alarmAt = Date.now(); chime('alarm'); navigator.vibrate && navigator.vibrate([200, 100, 200]); if (document.hidden) sysNote('Ish vaqti tugadi', 'Ketgan bo‘lsangiz “Ishdan ketdim” tugmasini bosing', 'bugun'); }
   if (!due && !b.hidden) b.hidden = true;
 }, 1000);
-setInterval(reconnect, 20000);
-document.addEventListener('visibilitychange', () => { if (document.hidden) return gpsStop(); reconnect(); if (view === 'bugun') gpsStart(); render(); });
-addEventListener('online', () => { flush(); openStream(); }); addEventListener('offline', () => setSync('off'));
+setInterval(() => { reconnect(); tgFlush(); if (U && gWatch === null && gpsWant()) gpsStart(); }, 20000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) return gpsStop(); reconnect(); if (gpsWant()) gpsStart(); tgFlush(); render(); });
+addEventListener('online', () => { flush(); tgFlush(); openStream(); }); addEventListener('offline', () => setSync('off'));
 
 /* ---------- klaviatura ochilganda dock yashirinadi ---------- */
 const vv = window.visualViewport; let fullH = innerHeight;

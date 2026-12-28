@@ -1,0 +1,190 @@
+{
+ "rules": {
+  "samrafData": {
+   ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'admin'",
+   ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'admin'",
+   "roles": {
+    "$uid": {
+     ".read": "auth != null && auth.uid === $uid",
+     ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && data.val() !== 'admin' && newData.val() !== 'admin' && data.val() !== 'bot' && newData.val() !== 'bot'"
+    }
+   },
+   "pub": {
+    ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot'",
+    "settings": {
+     ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'bot'"
+    },
+    "workplace": {
+     ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true"
+    },
+    "names": {
+     ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true",
+     ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'bot'"
+    },
+    "tools": {
+     ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true"
+    },
+    "reports": {
+     "$id": {
+      ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true || auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot' && (!data.exists() && newData.child('from').val() === root.child('samrafData/roles/' + auth.uid).val() || data.child('from').val() === root.child('samrafData/roles/' + auth.uid).val() && !newData.exists())"
+     }
+    },
+    "group": {
+     "$m": {
+      ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot' && (!data.exists() && newData.child('from').val() === root.child('samrafData/roles/' + auth.uid).val() || data.child('from').val() === root.child('samrafData/roles/' + auth.uid).val() && !newData.exists())"
+     }
+    }
+   },
+   "own": {
+    ".read": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true",
+    "$w": {
+     ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w",
+     "att": {
+      ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && root.child('samrafData/roles/' + auth.uid).val() !== $w",
+      "$d": {
+       ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'bot'",
+       "shifts": {
+        "$s": {
+         ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w && !data.exists() && newData.child('in').isNumber() && newData.child('in').val() <= now + 300000 && newData.child('in').val() >= now - 172800000 && !newData.child('out').exists() && !newData.child('manual').exists()",
+         "out": {
+          ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w && !data.exists() && newData.isNumber() && newData.val() >= data.parent().child('in').val() && newData.val() <= now + 300000"
+         },
+         "far": {
+          ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w && !data.exists() && newData.isNumber()"
+         }
+        }
+       }
+      }
+     },
+     "plans": {
+      ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && root.child('samrafData/roles/' + auth.uid).val() !== $w",
+      "$d": {
+       ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'bot'"
+      }
+     },
+     "loc": {
+      ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w"
+     },
+     "dmp": {
+      "$m": {
+       ".write": "(auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w || auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true) && (!data.exists() && newData.child('from').val() === root.child('samrafData/roles/' + auth.uid).val() || data.child('from').val() === root.child('samrafData/roles/' + auth.uid).val() && !newData.exists())"
+      }
+     },
+     "req": {
+      ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && root.child('samrafData/roles/' + auth.uid).val() !== $w",
+      "$q": {
+       ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w && !data.exists() && newData.child('status').val() === 'pending' && newData.child('workerId').val() === $w"
+      }
+     }
+    }
+   },
+   "priv": {
+    "$w": {
+     ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w",
+     "reads": {
+      ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w"
+     },
+     "dma": {
+      "$m": {
+       ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === $w && (!data.exists() && newData.child('from').val() === root.child('samrafData/roles/' + auth.uid).val() || data.child('from').val() === root.child('samrafData/roles/' + auth.uid).val() && !newData.exists())"
+      }
+     },
+     "pay": {
+      ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && root.child('samrafData/pub/settings/prorabKassa').val() !== false && root.child('samrafData/roles/' + auth.uid).val() !== $w"
+     },
+     "ops": {
+      ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && root.child('samrafData/pub/settings/prorabKassa').val() !== false && root.child('samrafData/roles/' + auth.uid).val() !== $w"
+     },
+     "notes": {
+      "$n": {
+       ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && !data.exists() && newData.child('from').val() === root.child('samrafData/roles/' + auth.uid).val()"
+      }
+     },
+     "jobs": {
+      "$o": {
+       ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true",
+       "status": {
+        ".write": "auth != null && root.child('samrafData/boss/orders/' + $o + '/workers/' + root.child('samrafData/roles/' + auth.uid).val()).exists() && (newData.val() === 'progress' || newData.val() === 'ready')"
+       }
+      }
+     }
+    }
+   },
+   "money": {
+    ".read": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && root.child('samrafData/pub/settings/prorabKassa').val() !== false",
+    "pay": {
+     "$w": {
+      ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && root.child('samrafData/pub/settings/prorabKassa').val() !== false && root.child('samrafData/roles/' + auth.uid).val() !== $w"
+     }
+    },
+    "orders": {
+     ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && root.child('samrafData/pub/settings/prorabKassa').val() !== false"
+    },
+    "cash": {
+     "$c": {
+      ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true && root.child('samrafData/pub/settings/prorabKassa').val() !== false && data.child('workerId').val() !== root.child('samrafData/roles/' + auth.uid).val() && newData.child('workerId').val() !== root.child('samrafData/roles/' + auth.uid).val()"
+     }
+    }
+   },
+   "boss": {
+    ".read": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true",
+    "bot": {
+     ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'bot'",
+     ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'bot'"
+    },
+    "workers": {
+     ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true"
+    },
+    "materials": {
+     ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true"
+    },
+    "creds": {
+     ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true"
+    },
+    "orders": {
+     ".write": "auth != null && root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true",
+     "$o": {
+      "status": {
+       ".write": "auth != null && root.child('samrafData/boss/orders/' + $o + '/workers/' + root.child('samrafData/roles/' + auth.uid).val()).exists() && (newData.val() === 'progress' || newData.val() === 'ready')"
+      }
+     }
+    },
+    "notes": {
+     "$n": {
+      ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot' && !data.exists() && newData.child('from').val() === root.child('samrafData/roles/' + auth.uid).val()"
+     }
+    }
+   },
+   "adm": {
+    "tg": {
+     ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'bot'"
+    }
+   }
+  },
+  "samrafMedia": {
+   "_clock": {
+    ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot'",
+    ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot'"
+   },
+   "$id": {
+    ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot'",
+    ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot' && !newData.exists() && (root.child('samrafData/roles/' + auth.uid).val() === 'admin' || root.child('samrafData/pub/leads/' + root.child('samrafData/roles/' + auth.uid).val()).val() === true || data.child('info/by').val() === root.child('samrafData/roles/' + auth.uid).val())",
+    "chunks": {
+     ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot' && !root.child('samrafMedia/' + $id + '/info').exists()"
+    },
+    "info": {
+     ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).exists() && root.child('samrafData/roles/' + auth.uid).val() !== 'bot' && !data.exists() && newData.child('by').val() === root.child('samrafData/roles/' + auth.uid).val()"
+    }
+   }
+  },
+  "samrafBackup": {
+   ".read": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'admin'",
+   ".write": "auth != null && root.child('samrafData/roles/' + auth.uid).val() === 'admin'"
+  },
+  "samrafRules": {
+   "v2": {
+    ".read": true
+   }
+  }
+ }
+}
