@@ -1107,7 +1107,7 @@ const deviceHtml = () => {
   return `<div class="card stack"><h3>Shu telefon</h3>${np === 'granted' ? '<p class="ok">Bildirishnomalar yoqilgan</p>' : np === 'denied' ? '<p class="warn">Bildirishnomalar telefon sozlamasida taqiqlangan</p>' : np === 'default' ? `<button class="btn" data-act="askNotif">${ic('bell')}<span>Bildirishnomalarni yoqish</span></button>` : ''}${inst ? '' : `<button class="btn" data-act="install">${ic('smartphone')}<span>Telefonga o‘rnatish</span></button>`}<button class="btn" data-act="refresh">${ic('refresh-cw')}<span>Ma’lumotni yangilash</span></button></div>`;
 };
 function shieldBanner() { const b = $('#banner'); if (!U || U.role !== 'admin') return; b.hidden = shield !== 'open'; if (!b.hidden) b.innerHTML = '<p>Baza himoyasi o‘chiq. Ilovani qilib bergan odamga ayting.</p>'; }
-VIEWS.sozlama = () => put($('#deviceCard'), `<div class="stack">${tgCard()}${deviceHtml()}<div class="card stack"><h3>Ma’lumotlar</h3><p class="${syncState === 'on' ? 'ok' : syncState === 'busy' ? 'mut' : 'warn'}">${syncState === 'on' ? 'Hamma telefonlar bilan ulangan' : syncState === 'busy' ? 'Yangilanmoqda' : SYNC_ERR[syncState]}</p><button class="btn" data-act="backup">${ic('database')}<span>Zaxira nusxani yuklab olish</span></button>${U.role === 'admin' ? `<button class="btn" data-act="cleanMedia">${ic('trash-2')}<span>30 kundan eski media fayllarni tozalash</span></button>` : ''}${U.role === 'admin' && localStorage.getItem('sr_workers_v4') ? `<button class="btn" data-act="importOld">${ic('download')}<span>Eski ilovadagi ma’lumotni ko‘chirish</span></button>` : ''}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button></div>`);
+VIEWS.sozlama = () => put($('#deviceCard'), `<div class="stack">${deviceHtml()}<div class="card stack"><h3>Ma’lumotlar</h3><p class="${syncState === 'on' ? 'ok' : syncState === 'busy' ? 'mut' : 'warn'}">${syncState === 'on' ? 'Hamma telefonlar bilan ulangan' : syncState === 'busy' ? 'Yangilanmoqda' : SYNC_ERR[syncState]}</p><button class="btn" data-act="backup">${ic('database')}<span>Zaxira nusxani yuklab olish</span></button>${U.role === 'admin' ? `<button class="btn" data-act="cleanMedia">${ic('trash-2')}<span>30 kundan eski media fayllarni tozalash</span></button>` : ''}${U.role === 'admin' && localStorage.getItem('sr_workers_v4') ? `<button class="btn" data-act="importOld">${ic('download')}<span>Eski ilovadagi ma’lumotni ko‘chirish</span></button>` : ''}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button></div>`);
 
 /* ---------- Telegram ----------
    Keldi-ketdi xabarini ishchining o'z telefoni yuboradi. Bot tokeni bazada, pub/settings/tg da: uni bu ochiq repoga yozmang */
@@ -1120,28 +1120,22 @@ async function tgFlush() {                   // internet yo'q paytdagi xabarlar 
   if (tgBusy || !tgq.length) return; tgBusy = true;
   try { while (tgq.length && cfg('tg')) { const m = tgq[0]; if (Date.now() - m.t < 864e5 && await tgSend(cfg('tg'), m.text) === 'off') break; tgq.shift(); lsSet(LS_TG, tgq); } } finally { tgBusy = false; }
 }
-/* ulash: boshliq kalitni nusxalab tugmani bosadi yoki …/#tg=<kalit> havolasini ochadi. Kalit ulanguncha shu telefonda turadi */
+/* ulash: boshliq …/#tg=<kalit> havolasini bir marta ochadi. Kalit ulanguncha shu telefonda turadi */
 const LS_TGKEY = 'samraf_davomat_tg_kalit', tgParse = t => { t = String(t || ''); try { t = decodeURIComponent(t); } catch { /* o'zicha */ } const k = /\d{6,}:[\w-]{35}/.exec(t), c = k && /-\d{6,}/.exec(t.replace(k[0], ' ')); return c ? { token: k[0], chat: c[0] } : null; };
 function tgHash() {
   if (!/^#tg=/.test(location.hash)) return; let t = location.hash.slice(4); if (!tgParse(t)) try { t = atob(t.replace(/-/g, '+').replace(/_/g, '/')); } catch { /* ochiq yozilgan */ }
-  const g = tgParse(t); if (g) lsSet(LS_TGKEY, { ...g, t: Date.now() }); history.replaceState(null, '', location.pathname); tgSaid = ''; $('#loginHint').textContent = g ? 'Telegramni ulash uchun boshliq bo‘lib kiring.' : 'Telegram havolasi to‘liq emas.'; if (!g && U) toast('Telegram havolasi to‘liq emas', 'err');
+  const g = tgParse(t); if (g) lsSet(LS_TGKEY, { ...g, t: Date.now() }); history.replaceState(null, '', location.pathname); tgSaid = ''; { const e = $('#loginHint'); e.textContent = g ? 'Telegramni ulash uchun boshliq logini bilan kiring.' : 'Telegram havolasi to‘liq emas.'; e.className = 'warn hint'; } if (!g && U) toast('Telegram havolasi to‘liq emas', 'err');
 }
 let tgSaid = ''; tgHash(); addEventListener('hashchange', tgHash);
 const TG_ERR = { off: 'Telegram bilan bog‘lanib bo‘lmadi. Internetni tekshirib, qayta bosing.', 400: 'Bot kanalga yoza olmayapti. Bot kanalda administrator ekanini tekshiring.', 403: 'Bot kanalga yoza olmayapti. Bot kanalda administrator ekanini tekshiring.', 401: 'Bot kaliti noto‘g‘ri yoki almashtirilgan.', 404: 'Bot kaliti noto‘g‘ri yoki almashtirilgan.' };
-async function tgJoin(g) {                   // '' ulandi, aks holda sababi
-  const e = await tgSend(g, 'SamRaf Davomat ulandi. Ishchilarning keldi-ketdisi shu yerga yoziladi.'); if (e) return TG_ERR[e] || 'Telegram qabul qilmadi: ' + e;
-  commit({ 'settings/tg': { token: g.token, chat: g.chat } }); localStorage.removeItem(LS_TGKEY); chime('ok'); toast('Telegram ulandi, kanalga xabar yuborildi'); return '';
-}
-async function tgLink() {                    // havola orqali kelgan kalit
+async function tgLink() {
   const g = lsGet(LS_TGKEY, null); if (!g || !U || !synced || tgSaid === U.key) return; tgSaid = U.key;
-  if (Date.now() - g.t > 864e5) return localStorage.removeItem(LS_TGKEY); if (U.role !== 'admin') return toast('Telegramni boshliq ulaydi: chiqib, boshliq bo‘lib kiring', 'err');
-  const e = await tgJoin(g); if (e) tgAsk(`${g.token} ${g.chat}`, e);
+  if (Date.now() - g.t > 864e5) return localStorage.removeItem(LS_TGKEY);
+  if (U.role !== 'admin') return tgSay('Telegram ulanmadi', 'Bu yerda ilovaga ishchi kirgan. Chiqib, boshliq logini bilan kiring, shunda o‘zi ulanadi.');
+  const e = await tgSend(g, 'SamRaf Davomat ulandi. Ishchilarning keldi-ketdisi shu yerga yoziladi.'); if (e) return tgSay('Telegram ulanmadi', TG_ERR[e] || 'Telegram qabul qilmadi: ' + e, 1);
+  commit({ 'settings/tg': { token: g.token, chat: g.chat } }); localStorage.removeItem(LS_TGKEY); chime('ok'); tgSay('Telegram ulandi', 'Kanalingizga xabar yuborildi. Endi keldi-ketdi o‘sha yerga o‘zi yoziladi.');
 }
-function tgAsk(val = '', err = '') {
-  openDyn('Telegramni ulash', () => `<form id="tgForm" class="stack" novalidate><p class="mut">Sizga yuborilgan kalitni nusxalab, shu yerga qo‘ying.</p><label class="field"><span>Kalit</span><textarea name="key" rows="3" autocapitalize="none" autocomplete="off" spellcheck="false"></textarea></label><p class="form-err" hidden></p><button class="btn hot big" type="submit">${ic('send')}<span>Ulash</span></button></form>`);
-  const f = $('#tgForm'); f.elements.key.value = val; formErr(f, err);
-}
-const tgCard = () => U.role !== 'admin' ? '' : `<div class="card stack"><h3>Telegram</h3>${cfg('tg') ? `<p class="ok">Ulangan. Keldi-ketdi kanalga yoziladi.</p><button class="btn" data-act="tgTest">${ic('send')}<span>Sinov xabari yuborish</span></button>` : `<p class="mut">Hali ulanmagan</p><button class="btn hot" data-act="tgPaste">${ic('send')}<span>Telegramni ulash</span></button>`}</div>`;
+const tgSay = (title, text, again) => openDyn(title, () => `<div class="stack"><p>${text}</p>${again ? `<button class="btn hot big" data-act="tgAgain">${ic('refresh-cw')}<span>Qayta urinish</span></button>` : ''}</div>`);
 /* 08:00 da kelmaganlar: ish boshlangach ilovasi ochiq turgan birinchi telefon yozadi ('sent' belgisi), qolganlari jim */
 const putMark = async (d, w) => { const [k, v] = Object.entries(mark(d, w, 1, U.key))[0]; return (await db('samrafData/' + k, { method: 'PUT', body: JSON.stringify(v) })).ok; };
 function markMe() {                          // kelgan ishchi belgisini qo'yadi; yozuvning o'ziga qo'shilmaydi, chunki belgi bor bo'lsa baza butun yozuvni rad etadi
@@ -1630,8 +1624,7 @@ const A = {
   newWorker: () => workerForm(), editWorker: d => workerForm(d.id), showCreds: d => creds(d.id),
   shareCreds: d => { const w = worker(d.id); share(`SamRaf Davomat ilovasi\n${location.origin + location.pathname}\nLogin: ${w.login}\nParol: ${w.pass}`, 'SamRaf Davomat'); },
   leads: () => openDyn('Admin huquqi berish', leadsHtml),
-  tgPaste: async (d, b) => { let g = null; b.classList.add('busy'); try { g = tgParse(await Promise.race([navigator.clipboard.readText(), sleep(15000)])); } catch { /* ruxsat yo'q: qo'lda qo'yiladi */ } const e = g && await tgJoin(g); b.classList.remove('busy'); if (!g || e) tgAsk(g ? `${g.token} ${g.chat}` : '', e || ''); },
-  tgTest: async (d, b) => { b.classList.add('busy'); const e = await tgSend(cfg('tg'), 'Sinov: SamRaf Davomat ulangan.'); b.classList.remove('busy'); toast(e ? TG_ERR[e] || 'Telegram qabul qilmadi: ' + e : 'Xabar yuborildi, kanalni qarang', e ? 'err' : ''); if (e === '401' || e === '404') commit({ 'settings/tg': null }); },
+  tgAgain: () => { closeSheet('sh-dyn'); tgSaid = ''; },
   leadKassa: () => commit({ 'settings/prorabKassa': !cfg('prorabKassa') }),
   lead: d => { const on = !isLead(d.id), n = nameOf(d.id); if (shield !== 'ok') return checkShield().then(net => net && shield === 'ok' ? A.lead(d) : toast(net ? 'Hozircha ishlamaydi: baza hali yangilanmagan' : SYNC_ERR.off, 'err'));
     ask(on ? `${n} admin bo‘lsinmi? U ishchilar, zakazlar va davomatni boshqaradi${cfg('prorabKassa') ? ', kassa va hamma oyliklarni ko‘radi' : ''}.` : `${n}dan admin huquqi olinsinmi? U oddiy ishchi bo‘lib qoladi.`, on ? 'Huquq berish' : 'Olib qo‘yish', () => { commit({ ['leads/' + d.id]: on || null, ...note(d.id, on ? 'Boshliq sizga admin huquqini berdi' : 'Admin huquqingiz olindi', on ? 'davomat' : 'bugun') }); toast(on ? `${n} endi admin` : 'Admin huquqi olindi'); }); },
@@ -1747,7 +1740,6 @@ const F = {
     }
     toast(same ? 'O‘zgarish yo‘q' : 'Yangi parol saqlandi'); document.activeElement.blur(); return false;
   },
-  async tgForm(f, E) { const g = tgParse(E.key.value); if (!g) return formErr(f, 'Kalit to‘liq emas. Hammasini belgilab nusxalang.'); formErr(f, ''); const e = await tgJoin(g); return e ? formErr(f, e) : true; },
   async setupForm(f, E) {
     const a = E.adminPass.value.trim(); if (a.length < 8) return formErr(f, AUTH_ERR.WEAK_PASSWORD);
     formErr(f, ''); const b = $('#setupProg'); b.hidden = false;
