@@ -2,7 +2,7 @@
 /* =====================================================================
    SamRaf Davomat — ilova mantig'i
    1. Yordamchilar  2. Ma'lumotlar, himoya, Firebase  3. Hisob-kitob
-   4. Media         5. Interfeys asosi          6. Boshliq/prorab oynalari
+   4. Media         5. Interfeys asosi          6. Boshqaruv oynalari
    7. Ishchi        8. Chat                     9. Amallar va formalar
    10. Dock, bildirishnoma, ishga tushirish
    ===================================================================== */
@@ -62,10 +62,10 @@ const defaults = () => ({
 
 /* Baza kim nimani ko'rishiga qarab bo'lingan (samrafData ichida):
      roles/<uid>  kim ekanligi         pub/        hammaga
-     own/<ishchi> o'zi + prorab        priv/<ishchi> faqat o'zi (maoshi, avanslari, ishlari, boshliq bilan chati)
-     boss/        prorab va boshliq    money/      kassa (prorabga faqat ruxsat bo'lsa)    adm/ faqat boshliq
-   Boshliq hammasini ko'radi. R — bazadagi ko'rinish, S — ilova ishlatadigan ko'rinish. */
-let U = null;                              // kirgan foydalanuvchi {key, role, name}
+     own/<ishchi> o'zi + adminlar      priv/<ishchi> faqat o'zi (maoshi, avanslari, ishlari, boshliq bilan chati)
+     boss/        boshliq va adminlar  money/      kassa (adminlarga faqat ruxsat bo'lsa)  adm/ faqat boshliq
+   Admin — boshliq pub/leads ga yozgan ishchi. Boshliq hammasini ko'radi. R — bazadagi ko'rinish, S — ilova ishlatadigan ko'rinish. */
+let U = null;                              // kirgan foydalanuvchi {key, role: admin (boshliq) | lead (admin huquqi berilgan ishchi) | worker, name}
 let R = {}, S = compose();
 let sess = lsGet(LS_SESS, null);           // {key, uid, it, rt, exp}
 let synced = false;
@@ -92,7 +92,7 @@ const canon = v => v && typeof v === 'object' ? '{' + Object.keys(v).filter(k =>
 /* bazadagi ko'rinish -> ilova ko'rinishi */
 function compose() {
   const P = R.pub || {}, B = R.boss || {}, M = R.money || {}, O = R.own || {}, X = R.priv || {}, k = U ? U.key : '', adm = k === 'admin';
-  const N = { settings: P.settings || {}, workplace: P.workplace, tools: P.tools || {}, reports: P.reports || {}, materials: B.materials || {}, messages: { group: P.group || {} }, workers: {}, orders: {}, cash: {}, attendance: {}, plans: {}, locations: {}, requests: {}, notifications: {}, reads: {} };
+  const N = { settings: P.settings || {}, workplace: P.workplace, tools: P.tools || {}, reports: P.reports || {}, leads: P.leads || {}, materials: B.materials || {}, messages: { group: P.group || {} }, workers: {}, orders: {}, cash: {}, attendance: {}, plans: {}, locations: {}, requests: {}, notifications: {}, reads: {} };
   for (const w in O) {
     const o = O[w];
     for (const d in o.att) (N.attendance[d] = N.attendance[d] || {})[w] = o.att[d];
@@ -101,25 +101,36 @@ function compose() {
     Object.assign(N.requests, o.req);
   }
   if (!U) return N;
-  if (U.role === 'worker') {
-    const x = X[k] || {};
+  const x = X[k] || {}, own = c => Object.keys(P.leads || {}).forEach(l => { if (l !== k) c.add(l); });
+  if (!adm) {
+    N.notifications = { ...x.notes }; N.reads[k] = x.reads || {}; N.messages[pair(k, 'admin')] = x.dma || {};
+    const C = new Set(U.role === 'lead' ? Object.keys(P.names || {}) : []); own(C); C.forEach(p => { if (p !== k) N.messages[pair(k, p)] = dmp(k, p); });
+  }
+  if (U.role === 'worker' || !adm && !B.workers) {
     N.workers = { ...P.names }; if (N.workers[k]) N.workers[k] = { ...N.workers[k], ...x.pay };
-    N.orders = x.jobs || {}; N.cash = x.ops || {}; N.notifications = x.notes || {}; N.reads[k] = x.reads || {};
-    N.messages[pair(k, 'admin')] = x.dma || {}; N.messages[pair(k, 'prorab')] = (O[k] || {}).dmp || {};
+    N.orders = x.jobs || {}; N.cash = x.ops || {};
     return N;
   }
   const C = B.creds || {}, A = (R.adm || {}).creds || {};
-  for (const w in B.workers) { N.workers[w] = { ...B.workers[w], ...(M.pay || {})[w], login: (C[w] || {}).login || '', pass: (C[w] || {}).pass || '' }; N.messages[pair(k, w)] = (adm ? (X[w] || {}).dma : (O[w] || {}).dmp) || {}; }
+  for (const w in B.workers) { N.workers[w] = { ...B.workers[w], ...((M.pay || {})[w] || (w === k && x.pay)), login: (C[w] || {}).login || '', pass: (C[w] || {}).pass || '' }; if (adm) N.messages[pair(k, w)] = (X[w] || {}).dma || {}; }
   for (const o in B.orders) N.orders[o] = { ...B.orders[o], ...(M.orders || {})[o] };
-  N.cash = M.cash || {}; N.notifications = B.notes || {}; N.reads[k] = (adm ? (R.adm || {}).reads : B.reads) || {};
-  N.messages[pair('admin', 'prorab')] = B.dm || {};
-  N.auth = { adminLogin: (A.admin || {}).login || '', adminPass: (A.admin || {}).pass || '', prorabLogin: (C.prorab || {}).login || '', prorabPass: (C.prorab || {}).pass || '' };
+  N.cash = R.money ? M.cash || {} : x.ops || {}; Object.assign(N.notifications, B.notes);
+  if (adm) { N.reads[k] = (R.adm || {}).reads || {}; N.auth = { adminLogin: (A.admin || {}).login || '', adminPass: (A.admin || {}).pass || '' }; }
   return N;
+}
+/* ishchi bilan admin yozishmasi ishchining own/<w>/dmp joyida turadi; to — kimga yozilgani */
+function dmp(a, b) {
+  const pick = (w, p) => Object.fromEntries(Object.entries(((R.own || {})[w] || {}).dmp || {}).filter(([, m]) => m && (m.from === w ? m.to : m.from) === p));
+  return { ...pick(a, b), ...pick(b, a) };
 }
 
 /* ilova ko'rinishidagi o'zgarish -> bazadagi joylari */
-const credPath = k => k === 'admin' ? 'adm/creds/admin' : 'boss/creds/' + k;
-const chatPath = c => { if (c === 'group') return 'pub/group'; const [a, b] = c.split('__'), w = [a, b].find(x => x !== 'admin' && x !== 'prorab'); return !w ? 'boss/dm' : a === 'admin' || b === 'admin' ? `priv/${w}/dma` : `own/${w}/dmp`; };
+const credPath = k => k === 'admin' || k === 'bot' ? 'adm/creds/' + k : 'boss/creds/' + k;
+function chatPath(c, id) {
+  if (c === 'group') return 'pub/group'; const [a, b] = c.split('__'), w = [a, b].find(x => x !== 'admin' && x !== 'prorab'), L = (R.pub || {}).leads || {};
+  if (!w) return 'boss/dm'; if (a === 'admin' || b === 'admin') return `priv/${w}/dma`; if (a === 'prorab' || b === 'prorab') return `own/${w}/dmp`;
+  const was = [a, b].find(x => (((R.own || {})[x] || {}).dmp || {})[id]); return `own/${was || (L[a] && !L[b] ? b : a)}/dmp`;
+}
 function toDb(patch) {
   const out = {}, jobs = new Set(), pay = canMoney();
   const set = (p, v) => { if (v !== undefined) out[p] = v; };
@@ -127,6 +138,7 @@ function toDb(patch) {
     const v = patch[path], [c, id, f, ...rest] = path.split('/'), tail = path.split('/').slice(2).map(x => '/' + x).join('');
     if (c === 'settings' && !id) { for (const k in v) set('pub/settings/' + k, v[k]); }
     else if (['settings', 'workplace', 'tools', 'reports'].includes(c)) set('pub/' + path, v);
+    else if (c === 'leads') set('pub/' + path, v);
     else if (c === 'materials') set('boss/' + path, v);
     else if (c === 'workers') {
       const E = f ? { [f]: v } : v || {};
@@ -148,9 +160,9 @@ function toDb(patch) {
     else if (c === 'attendance') set(`own/${f}/att/${id}${rest.map(x => '/' + x).join('')}`, v);
     else if (c === 'plans') set(`own/${f}/plans/${id}`, v);
     else if (c === 'locations') set(`own/${id}/loc`, v);
-    else if (c === 'notifications') set(v.to === 'boss' ? 'boss/notes/' + id : `priv/${v.to}/notes/${id}`, v);
+    else if (c === 'notifications') { const to = (v || (S.notifications || {})[id] || {}).to; if (to) set(to === 'boss' ? 'boss/notes/' + id : `priv/${to}/notes/${id}`, v); }
     else if (c === 'reads') set((id === 'admin' ? 'adm/reads' : id === 'prorab' ? 'boss/reads' : `priv/${id}/reads`) + tail, v);
-    else if (c === 'messages') set(chatPath(id) + tail, v);
+    else if (c === 'messages') set(chatPath(id, f) + tail, v);
   }
   /* biriktirilgan har bir ishchida zakazning pulsiz nusxasi turadi: boshqa zakazlar va narxlar unga ko'rinmaydi */
   jobs.forEach(id => {
@@ -246,7 +258,7 @@ async function setAccount(old, neu, self) {
 }
 async function dropAccount(c) { try { const a = await acc('signInWithPassword', mail(c)); await acc('delete', { idToken: a.idToken }); } catch { /* akkaunt qolsa ham roli yo'q: hech narsa ko'ra olmaydi */ } }
 async function saveCreds(key, neu, extra = {}) {
-  const old = ((key === 'admin' ? (R.adm || {}).creds : (R.boss || {}).creds) || {})[key], a = await setAccount(old, neu, key === U.key), moved = old && old.uid && old.uid !== a.localId;
+  const old = ((key === 'admin' || key === 'bot' ? (R.adm || {}).creds : (R.boss || {}).creds) || {})[key], a = await setAccount(old, neu, key === U.key), moved = old && old.uid && old.uid !== a.localId;
   if (key === U.key) { if (moved) closeStream(); else saveSess(mkSess(key, a)); }
   await commitDb({ ...extra, [credPath(key)]: { login: neu.login, pass: neu.pass, uid: a.localId }, ['roles/' + a.localId]: key, ...(moved ? { ['roles/' + old.uid]: null } : {}) });
   if (outbox.length) { if (!streams.size) openStream(); return; }   // internet uzildi: o'zi keyin yetib boradi
@@ -284,7 +296,7 @@ async function doFlush() {
   }
 }
 
-const roots = () => !U ? [] : U.role === 'admin' ? [''] : U.role === 'prorab' ? ['pub', 'own', 'boss', ...(cfg('prorabKassa') ? ['money'] : [])] : ['pub', 'own/' + U.key, 'priv/' + U.key];
+const roots = () => !U ? [] : U.role === 'admin' ? [''] : U.role === 'lead' ? ['pub', 'own', 'boss', 'priv/' + U.key, ...(cfg('prorabKassa') ? ['money'] : [])] : ['pub', 'own/' + U.key, 'priv/' + U.key];
 const TOP = ['roles', 'pub', 'own', 'priv', 'money', 'boss', 'adm'];
 const setRoot = (p, d) => { if (p) setPath(R, p, d); else R = Object.fromEntries(TOP.filter(k => d && d[k]).map(k => [k, d[k]])); };
 async function pullStateFromFirebase(silent = true) {
@@ -292,7 +304,7 @@ async function pullStateFromFirebase(silent = true) {
   if (outbox.length) await flush();
   setSync('busy');
   try {
-    const A = await Promise.all(roots().map(async p => { const r = await db('samrafData' + (p && '/' + p), {}, 30000); if (r.status === 401 && p === 'money') return [p, null]; if (!r.ok) throw bad(r); return [p, await r.json()]; }));
+    const A = await Promise.all(roots().map(async p => { const r = await db('samrafData' + (p && '/' + p), {}, 30000); if (r.status === 401 && u.role === 'lead' && p !== 'pub') { if (p === 'boss') u.shut = true; return [p, null]; } if (!r.ok) throw bad(r); return [p, await r.json()]; }));
     if (U !== u) return false;
     A.forEach(([p, d]) => setRoot(p, d)); synced = true;
     setSync(outbox.length ? 'busy' : 'on'); afterRemote();
@@ -304,14 +316,24 @@ async function pullStateFromFirebase(silent = true) {
   }
 }
 function afterRemote() {
+  if (U && syncRole()) return;
   overlay(); S = compose(); saveLocal();
   if (U) {
-    if (U.role === 'worker' && synced && !activeWorker(U.key)) return kicked('Bu login o‘chirilgan');
+    if (isCrew() && synced && !activeWorker(U.key)) return kicked('Bu login o‘chirilgan');
     U.name = nameOf(U.key);
-    if (U.role === 'prorab' && synced) { if (!cfg('prorabKassa') && R.money) { delete R.money; S = compose(); } if (streams.size && roots().join() !== [...streams.keys()].join()) reload(); }
+    if (U.role === 'lead' && synced) { if (!cfg('prorabKassa') && R.money) { delete R.money; S = compose(); } if (streams.size && roots().join() !== [...streams.keys()].join()) reload(); }
     incoming();
   }
   render();
+}
+/* Boshliq admin huquqini berdi yoki oldi: ilova shu zahoti o'zgaradi, qayta kirish shart emas */
+function syncRole() {
+  const L = (R.pub || {}).leads, k = U.key; if (k === 'admin' || !(R.pub || {}).names) return false;
+  const role = L && L[k] === true && !U.shut ? 'lead' : 'worker'; if (role === U.role) return false;
+  U.role = role;
+  if (role === 'worker') { const own = (R.own || {})[k], priv = (R.priv || {})[k]; R = { pub: R.pub, own: own ? { [k]: own } : {}, priv: priv ? { [k]: priv } : {} }; while (openSheets().length) { if (P) P.busy = false; closeSheet(); } }
+  overlay(); S = compose(); saveLocal(); if (!streams.size && !view) return true;      // endi kiryapti: qolganini start() ochadi
+  dockSig = ''; if (view && !allowed(view)) go(tabs()[0].id); else render(); reload(); return true;
 }
 
 /* Jonli ulanish (Server-Sent Events): har kim faqat o'ziga ochiq qismlarni tinglaydi */
@@ -359,33 +381,35 @@ async function syncClock() {
 
 /* ---------- baza qoidalari: Firebase -> Realtime Database -> Rules ---------- */
 const RULES = (() => {
-  const D = "root.child('samrafData", r = `${D}/roles/' + auth.uid).val()`, is = k => `auth != null && ${r} === ${k}`, any = `auth != null && ${D}/roles/' + auth.uid).exists()`;
-  const adm = is("'admin'"), pr = is("'prorab'"), me = is('$w'), kassa = `${pr} && ${D}/pub/settings/prorabKassa').val() !== false`;
+  const D = "root.child('samrafData", r = `${D}/roles/' + auth.uid).val()`, is = k => `auth != null && ${r} === ${k}`, any = `auth != null && ${D}/roles/' + auth.uid).exists() && ${r} !== 'bot'`;
+  const adm = is("'admin'"), me = is('$w'), bot = is("'bot'"), pr = `auth != null && ${D}/pub/leads/' + ${r}).val() === true`, prO = `${pr} && ${r} !== $w`, kassa = `${pr} && ${D}/pub/settings/prorabKassa').val() !== false`, kasO = `${kassa} && ${r} !== $w`;   // pr — admin huquqi berilgan ishchi, prO — birovning yozuvini o'zgartirayotgan admin
   const mine = `(!data.exists() && newData.child('from').val() === ${r} || data.child('from').val() === ${r} && !newData.exists())`;   // o'z nomidan yozadi, faqat o'zinikini o'chiradi
   const job = `auth != null && ${D}/boss/orders/' + $o + '/workers/' + ${r}).exists() && (newData.val() === 'progress' || newData.val() === 'ready')`;
-  const W = x => ({ '.write': x });
+  const W = x => ({ '.write': x }), B = { '.read': bot };
   return { rules: {
     samrafData: {
       '.read': adm, '.write': adm,
-      roles: { $uid: { '.read': 'auth != null && auth.uid === $uid', '.write': `${pr} && data.val() !== 'admin' && newData.val() !== 'admin'` } },
-      pub: { '.read': any, workplace: W(pr), names: W(pr), tools: W(pr), reports: { $id: W(`${any} && (${r} === 'prorab' || ${mine})`) }, group: { $m: W(`${any} && ${mine}`) } },
+      roles: { $uid: { '.read': 'auth != null && auth.uid === $uid', '.write': `${pr} && data.val() !== 'admin' && newData.val() !== 'admin' && data.val() !== 'bot' && newData.val() !== 'bot'` } },
+      pub: { '.read': any, settings: B, workplace: W(pr), names: { ...W(pr), ...B }, tools: W(pr), reports: { $id: W(`${pr} || ${any} && ${mine}`) }, group: { $m: W(`${any} && ${mine}`) } },
       own: { '.read': pr, $w: {
         '.read': me,
-        att: { '.write': pr, $d: { shifts: { $s: {
+        att: { '.write': prO, $d: { ...B, shifts: { $s: {
           '.write': `${me} && !data.exists() && newData.child('in').isNumber() && newData.child('in').val() <= now + 300000 && newData.child('in').val() >= now - 172800000 && !newData.child('out').exists() && !newData.child('manual').exists()`,
           out: W(`${me} && !data.exists() && newData.isNumber() && newData.val() >= data.parent().child('in').val() && newData.val() <= now + 300000`), far: W(`${me} && !data.exists() && newData.isNumber()`) } } } },
-        plans: { '.write': pr, $d: W(me) }, loc: W(me), dmp: { $m: W(`auth != null && (${r} === $w || ${r} === 'prorab') && ${mine}`) },
-        req: { '.write': pr, $q: W(`${me} && !data.exists() && newData.child('status').val() === 'pending' && newData.child('workerId').val() === $w`) } } },
+        plans: { '.write': prO, $d: B }, loc: W(me), dmp: { $m: W(`(${me} || ${pr}) && ${mine}`) },
+        req: { '.write': prO, $q: W(`${me} && !data.exists() && newData.child('status').val() === 'pending' && newData.child('workerId').val() === $w`) } } },
       priv: { $w: {
-        '.read': me, reads: W(me), dma: { $m: W(`${me} && ${mine}`) }, pay: W(kassa), ops: W(kassa),
-        notes: { $n: W(`${pr} && !data.exists() && newData.child('from').val() === 'prorab'`) }, jobs: { $o: { '.write': pr, status: W(job) } } } },
-      money: { '.read': kassa, '.write': kassa },
-      boss: { '.read': pr, workers: W(pr), materials: W(pr), reads: W(pr), creds: W(pr), orders: { '.write': pr, $o: { status: W(job) } }, dm: { $m: W(`${pr} && ${mine}`) }, notes: { $n: W(`${any} && !data.exists() && newData.child('from').val() === ${r}`) } }
+        '.read': me, reads: W(me), dma: { $m: W(`${me} && ${mine}`) }, pay: W(kasO), ops: W(kasO),
+        notes: { $n: W(`${pr} && !data.exists() && newData.child('from').val() === ${r}`) }, jobs: { $o: { '.write': pr, status: W(job) } } } },
+      money: { '.read': kassa, pay: { $w: W(kasO) }, orders: W(kassa), cash: { $c: W(`${kassa} && data.child('workerId').val() !== ${r} && newData.child('workerId').val() !== ${r}`) } },
+      boss: { '.read': pr, bot: { ...B, ...W(bot) }, workers: W(pr), materials: W(pr), creds: W(pr), orders: { '.write': pr, $o: { status: W(job) } }, notes: { $n: W(`${any} && !data.exists() && newData.child('from').val() === ${r}`) } },
+      adm: { tg: B }
     },
     samrafMedia: { _clock: { '.read': any, '.write': any }, $id: {
-      '.read': any, '.write': `${any} && !newData.exists() && (${r} === 'admin' || ${r} === 'prorab' || data.child('info/by').val() === ${r})`,
+      '.read': any, '.write': `${any} && !newData.exists() && (${r} === 'admin' || ${D}/pub/leads/' + ${r}).val() === true || data.child('info/by').val() === ${r})`,
       chunks: W(`${any} && !root.child('samrafMedia/' + $id + '/info').exists()`), info: W(`${any} && !data.exists() && newData.child('by').val() === ${r}`) } },
-    samrafBackup: { '.read': adm, '.write': adm }
+    samrafBackup: { '.read': adm, '.write': adm },
+    samrafRules: { v2: { '.read': true } }     // bo'sh joy: ilova shu orqali yangi qoidalar qo'yilganini biladi
   } };
 })();
 
@@ -393,11 +417,11 @@ const RULES = (() => {
 const openGet = async p => { const r = await http(`${DB_ROOT}/${p}.json`, {}, 60000); if (r.status === 401 || r.status === 403) return undefined; if (!r.ok) throw bad(r); return r.json(); };   // kirmasdan o'qib ko'rish
 const needSetup = async () => await openGet('samrafData/roles') === null;
 const oldForm = raw => { const O = !raw ? defaults() : raw.meta && raw.meta.schema === 2 ? raw : fromLegacy(raw); O.auth = { ...defaults().auth, ...O.auth }; return O; };
-async function runSetup(adminPass, prorabPass, prog) {
+async function runSetup(adminPass, prog) {
   const raw = await openGet('samrafData'), O = oldForm(raw), was = lsGet(LS_SETUP, {}), C = {}, taken = new Set();
   if (raw) { const b = await http(`${DB_ROOT}/samrafBackup/b${Date.now()}.json?print=silent`, { method: 'PUT', body: JSON.stringify(raw) }, 60000); if (!b.ok) throw Object.assign(new Error('db'), { code: 'DB' }); }
   const login = (l, d) => { let b = String(l || '').trim().toLowerCase(), n = 2; if (!okLogin(b)) b = ruxLat(b); if (b.length < 2) b = ruxLat(String(d).split(' ')[0]); if (b.length < 2) b = 'ishchi'; let x = b; while (taken.has(x)) x = b + n++; taken.add(x); return x; };
-  C.admin = { login: login(O.auth.adminLogin, 'admin'), pass: adminPass }; C.prorab = { login: login(O.auth.prorabLogin, 'prorab'), pass: prorabPass };
+  C.admin = { login: login(O.auth.adminLogin, 'admin'), pass: adminPass };
   list(O.workers).filter(w => !w.deleted).forEach(w => { C[w.id] = { login: login(w.login, w.name || ''), pass: (was[w.id] || {}).pass || gen() }; });
   const ks = Object.keys(C); let a0;
   for (const k of ks) { const a = await setAccount(was[k], C[k]); C[k].uid = a.localId; was[k] = C[k]; lsSet(LS_SETUP, was); if (k === 'admin') a0 = a; prog(ks.indexOf(k) + 1, ks.length); }
@@ -411,19 +435,19 @@ async function runSetup(adminPass, prorabPass, prog) {
   if (!r.ok) { U = null; throw Object.assign(new Error('db'), { code: 'DB' }); }
   saveSess(mkSess('admin', a0)); localStorage.removeItem(LS_SETUP); applyPatch(d); S = compose(); synced = true;
 }
-let shield = '';                           // '' tekshirilmagan, 'open' baza ochiq, 'ok' himoyalangan
+let shield = '';                           // '' tekshirilmagan, 'open' baza ochiq, 'old' qoidalar eskirgan, 'ok' joyida
 async function checkShield() {
   if (!U || U.role !== 'admin') return;
   try {
-    const A = await Promise.all(['samrafData/meta', 'samrafData/roles', 'samrafMedia/x', 'samrafBackup/x'].map(openGet)); shield = A.every(x => x === undefined) ? 'ok' : 'open';
-    if (shield === 'ok') {                 // himoya ishladi: ochiq turgan eski nusxa va eski parollar o'chiriladi
+    const A = await Promise.all(['samrafData/meta', 'samrafData/roles', 'samrafMedia/x', 'samrafBackup/x', 'samrafRules/v2'].map(openGet)), v2 = A.pop(); shield = !A.every(x => x === undefined) ? 'open' : v2 === undefined ? 'old' : 'ok';
+    if (shield !== 'open') {                 // himoya ishladi: ochiq turgan eski nusxa va eski parollar o'chiriladi
       const r = await db('samrafData/auth'); if (r.ok && await r.json()) {
         const all = await (await db('samrafData', {}, 60000)).json(), old = omit(all, TOP), b = await db('samrafBackup/b' + Date.now(), { method: 'PUT', body: JSON.stringify(old) }, 60000);
         if (b.ok) await db('samrafData', { method: 'PATCH', body: JSON.stringify(Object.fromEntries(Object.keys(old).map(k => [k, null]))) }, 30000);
       }
     }
   } catch { return false; }
-  shieldBanner(); render(); return true;
+  if (shield === 'ok') housekeeping(); shieldBanner(); render(); return true;
 }
 
 /* ---------- eski ilovalar formatini o'girish ---------- */
@@ -486,8 +510,11 @@ function fromLegacy(raw) {
 
 /* ===================== 3. HISOB-KITOB ===================== */
 const cfg = k => (S.settings || {})[k] ?? defaults().settings[k];
-const isBoss = () => U && U.role !== 'worker';
-const canMoney = () => U && (U.role === 'admin' || (U.role === 'prorab' && cfg('prorabKassa')));
+const isBoss = () => U && U.role !== 'worker';       // boshqaruv oynalarini ko'radi: boshliq yoki admin huquqi bor ishchi
+const isCrew = () => U && U.key !== 'admin';         // o'zi ham ishga keladi
+const canMoney = () => U && (U.role === 'admin' || (U.role === 'lead' && cfg('prorabKassa')));
+const isLead = id => !!(S.leads || {})[id] && !!activeWorker(id);
+const isMe = id => isCrew() && id === U.key;          // admin o'z davomati, maoshi va zayavkasini o'zi o'zgartirmaydi
 const worker = id => (S.workers || {})[id];
 const activeWorker = id => { const w = worker(id); return w && !w.deleted ? w : null; };
 const workersOn = () => list(S.workers).filter(w => !w.deleted).sort((a, b) => String(a.name).localeCompare(b.name));
@@ -526,6 +553,12 @@ function openShift(wid) {
   for (const d of [today(), addDays(today(), -1)]) { const i = dayInfo(d, wid); if (i.open) return { date: d, shift: i.open, info: i }; }
   return null;
 }
+/* birinchi kelishi ish boshlanishidan necha daqiqa kech. Yakshanba, ruxsat olingan kun va kechqurungi ish hisobga olinmaydi */
+function lateAt(date, t, wid) { const p = ((S.plans || {})[date] || {})[wid]; return wday(date) === 0 || p && p.v === 'no' || t >= at(date, cfg('workEnd')) ? 0 : Math.max(0, Math.floor((t - at(date, cfg('workStart'))) / 6e4)); }
+const lateMin = (date, wid) => { const s = dayInfo(date, wid).shifts[0]; return s ? lateAt(date, s.in, wid) : 0; };
+const lateText = m => `${hText(m / 60)} kechikdi`;
+/* ish boshlangan, lekin hali kelmaganlar */
+const absent = (d = today()) => wday(d) === 0 || now() < at(d, cfg('workStart')) + 6e4 ? [] : workersOn().filter(w => { const i = dayInfo(d, w.id), p = ((S.plans || {})[d] || {})[w.id]; return !i.shifts.length && !i.manual && !(p && p.v === 'no') && !openShift(w.id) && !(w.startDate > d); });
 const workdays = ym => { let n = 0; for (let d = 1; d <= daysIn(ym); d++) if (wday(`${ym}-${pad(d)}`) !== 0) n++; return n; };
 function salaryAt(w, date) {
   const h = w.salaryHistory || {}, ks = Object.keys(h).sort();
@@ -560,12 +593,15 @@ const mapUrl = o => 'https://www.google.com/maps/search/?api=1&query=' + (o.gps 
 
 /* Bildirishnoma: to = 'boss' | ishchi id */
 function note(to, text, view) { const id = uid('n'); return { ['notifications/' + id]: { to, text, view: view || '', from: U.key, ts: now() } }; }
-const forMe = n => n.from !== (U || {}).key && (n.to === U.key || (n.to === 'boss' && isBoss()));
+const forMe = n => { const r = (S.reads || {})[U.key] || {}; return n.from !== U.key && (n.to === U.key || (n.to === 'boss' && isBoss())) && n.ts > (r.clr || 0) && !(r.hid || {})[n.id]; };
+/* bildirishnoma ichidagi ism yozilgan paytdagi ism: ishchi nomi o'zgarsa, yangisi ko'rsatiladi */
+const noteText = n => n.to === 'boss' && worker(n.from) ? String(n.text).replace(/^.*?(?= ishga keldi| 2-smenani boshladi| ishdan ketdi| bugun ishga | atchot yubordi|: )/, () => nameOf(n.from)) : String(n.text);
 const myNotes = () => list(S.notifications).filter(forMe).sort((a, b) => b.ts - a.ts);
 const readTs = k => (((S.reads || {})[U.key]) || {})[k] || 0;
 const pair = (a, b) => [a, b].sort().join('__');
-const myChats = () => ['group', ...(isBoss() ? [U.key === 'admin' ? 'prorab' : 'admin', ...workersOn().map(w => w.id)] : ['admin', 'prorab'])].map(p => ({ peer: p, key: p === 'group' ? p : pair(U.key, p) }));
+const myChats = () => ['group', ...(isCrew() ? ['admin'] : []), ...workersOn().map(w => w.id).filter(w => w !== U.key && (isBoss() || isLead(w)))].map(p => ({ peer: p, key: p === 'group' ? p : pair(U.key, p) }));
 const msgs = k => list((S.messages || {})[k]).sort((a, b) => a.ts - b.ts);
+const seenTs = L => Math.max(now(), ...L.map(x => x.ts || 0));      // soati oldinda telefondan kelgan yozuv ham o'qilgan bo'lib qoladi
 const unread = k => msgs(k).filter(m => m.from !== U.key && m.ts > readTs('c_' + k)).length;
 
 /* ===================== 4. MEDIA (rasm, video, ovoz) ===================== */
@@ -750,16 +786,16 @@ function ask(text, yes, fn) { $('#confirmText').textContent = text; $('#confirmY
 function put(el, html) { if (el._h === html) return; el._h = html; el.innerHTML = html; hydrate(el); }
 
 /* ---------- bo'limlar ---------- */
-const TITLES = { davomat: 'Davomat', kunlar: 'Davomat kalendari', zakaz: 'Zakazlar', kassa: 'Kassa va hisob', menyu: 'Menyu', xarita: 'Manzil va GPS', qolda: 'Qo‘lda davomat', zayavka: 'Zayavkalar', atchot: 'Atchotlar', instrument: 'Instrumentlar', ombor: 'Ombor', ishchilar: 'Ishchilar', sozlama: 'Sozlamalar', chat: 'Chat', bugun: '', kalendar: 'Kalendarim', ishlar: 'Ishlarim', men: 'Hisobim' };
+const TITLES = { davomat: 'Davomat', kunlar: 'Davomat kalendari', zakaz: 'Zakazlar', kassa: 'Kassa va hisob', menyu: 'Menyu', xarita: 'Manzil va GPS', qolda: 'Qo‘lda davomat', zayavka: 'Zayavkalar', atchot: 'Atchotlar', instrument: 'Instrumentlar', ombor: 'Ombor', ishchilar: 'Ishchilar', sozlama: 'Sozlamalar', chat: 'Chat', bugun: 'Bugun', kalendar: 'Kalendarim', ishlar: 'Ishlarim', men: 'Hisobim' };
 const V = { date: today(), ym: today().slice(0, 7), kYm: today().slice(0, 7), wYm: today().slice(0, 7), wDate: today(), orderTab: 'live', reqTab: 'pending', chat: 'group' };
-const tabs = () => isBoss()
-  ? [{ id: 'davomat', t: 'Davomat', i: 'users' }, { id: 'zakaz', t: 'Zakazlar', i: 'clipboard-list' }, { id: 'chat', t: 'Chat', i: 'message-circle' }, canMoney() ? { id: 'kassa', t: 'Kassa', i: 'wallet' } : { id: 'zayavka', t: 'Zayavka', i: 'inbox' }, { id: 'menyu', t: 'Menyu', i: 'layout-grid' }]
-  : [{ id: 'bugun', t: 'Bugun', i: 'hammer' }, { id: 'kalendar', t: 'Kalendar', i: 'calendar-days' }, { id: 'ishlar', t: 'Ishlar', i: 'clipboard-list' }, { id: 'chat', t: 'Chat', i: 'message-circle' }, { id: 'men', t: 'Hisobim', i: 'wallet' }];
+const TAB = { davomat: ['Davomat', 'users'], zakaz: ['Zakazlar', 'clipboard-list'], chat: ['Chat', 'message-circle'], kassa: ['Kassa', 'wallet'], menyu: ['Menyu', 'layout-grid'], bugun: ['Bugun', 'hammer'], kalendar: ['Kalendar', 'calendar-days'], ishlar: ['Ishlar', 'clipboard-list'], men: ['Hisobim', 'wallet'] };
+const tabs = () => ({ admin: ['davomat', 'zakaz', 'chat', 'kassa', 'menyu'], lead: ['bugun', 'davomat', 'zakaz', 'chat', 'menyu'], worker: ['bugun', 'kalendar', 'ishlar', 'chat', 'men'] }[U ? U.role : 'worker']).map(id => ({ id, t: TAB[id][0], i: TAB[id][1] }));
+const CREW = ['bugun', 'kalendar', 'ishlar', 'men'], allowed = v => v === 'chat' || (CREW.includes(v) ? isCrew() : isBoss());
 
 let enterT = 0, lastTab = '';           // lastTab: orqaga bosilganda qaytiladigan asosiy oyna
 addEventListener('scroll', () => document.body.classList.toggle('sc', scrollY > 6), { passive: true });
 function go(id) {
-  if (!TITLES.hasOwnProperty(id)) return;
+  if (!TITLES.hasOwnProperty(id) || !allowed(id)) return;
   const same = view === id, T = tabs(), from = T.findIndex(t => t.id === view), to = T.findIndex(t => t.id === id);
   document.documentElement.style.setProperty('--dir', !view ? 0 : from < 0 ? -1 : to < 0 ? 1 : Math.sign(to - from));
   view = id; if (to >= 0) lastTab = id;
@@ -804,7 +840,7 @@ const calHead = WD.map(d => `<span class="wd">${d}</span>`).join('');
 const calPad = ym => '<span></span>'.repeat((wday(ym + '-01') + 6) % 7);
 const VIEWS = {};
 
-/* ===================== 6. BOSHLIQ / PRORAB OYNALARI ===================== */
+/* ===================== 6. BOSHQARUV OYNALARI (boshliq va adminlar) ===================== */
 const planOf = (d, w) => ((S.plans || {})[d] || {})[w];
 const shiftText = i => i.shifts.map(s => `${hm(s.in)}–${s.out ? hm(s.out) : i.open === s ? 'hozir' : '?'}`).join(', ');
 
@@ -827,11 +863,12 @@ const jobText = h => h.jobs.map(o => o.title).join(', ') || 'Zakaz biriktirilmag
 
 /* tanlangan kunning ishchilar ro'yxati. now: bosh sahifada, ishlab turganlarning zakazi ham yoziladi */
 function dayList(d, live) {
-  const t = today(), shown = list(S.workers).filter(w => !w.deleted || dayInfo(d, w.id).rec), row = w => {
+  const t = today(), gone = new Set(d === t ? absent().map(w => w.id) : []), shown = list(S.workers).filter(w => !w.deleted || dayInfo(d, w.id).rec), row = w => {
     const os = live ? openShift(w.id) : null, k = os ? os.date : d, i = dayInfo(k, w.id), p = planOf(d, w.id), has = i.shifts.length || i.manual, h = whereIs(w.id, os);
-    const st = p ? (p.v === 'yes' ? '<span class="tag b">Chiqaman</span>' : '<span class="tag r">Chiqmayman</span>') : d < t ? '<span class="tag">Kelmagan</span>' : '<span class="tag">Javob yo‘q</span>';
-    const sub = h ? `<div class="job ${h.jobs.length ? '' : 'none'}">${ic('hammer', 's')}<span>${esc(jobText(h))}</span></div><div class="mut small">${esc([h.jobs.length === 1 && h.place === h.jobs[0].title ? 'Obyektda' : h.place, hm(os.shift.in) + ' dan'].filter(Boolean).join(', '))}</div>` : `<div class="mut small">${i.shifts.length ? `<span class="num">${shiftText(i)}</span>` : p && p.reason ? esc(p.reason) : esc(w.position || 'Ishchi')}</div>`;
-    return { n: h ? 0 : 1, html: `<button class="li" data-act="openDay" data-w="${w.id}" data-d="${k}">${dial(w.id, i.hours, !!i.open)}<div class="grow"><div class="t ellip">${esc(w.name)}</div>${sub}${i.missing ? '<div class="warn small">Ketish belgilanmagan</div>' : ''}</div>${has ? `<div class="stv-b">${i.stavka} kun<small>${hText(i.hours)}${i.manual ? ', qo‘lda' : ''}</small></div>` : st}</button>` };
+    const off = p && p.v === 'no', late = i.shifts.length ? lateMin(k, w.id) : 0;
+    const st = off ? '<span class="tag y">Ruxsat olgan</span>' : wday(d) === 0 ? '<span class="tag">Dam olish</span>' : d < t ? '<span class="tag">Kelmagan</span>' : gone.has(w.id) ? '<span class="tag r">Kelmadi</span>' : '<span class="tag">Kutilmoqda</span>';
+    const sub = h ? `<div class="job ${h.jobs.length ? '' : 'none'}">${ic('hammer', 's')}<span>${esc(jobText(h))}</span></div><div class="mut small">${esc([h.jobs.length === 1 && h.place === h.jobs[0].title ? 'Obyektda' : h.place, hm(os.shift.in) + ' dan'].filter(Boolean).join(', '))}</div>` : `<div class="mut small">${i.shifts.length ? `<span class="num">${shiftText(i)}</span>` : off && p.reason && p.reason !== 'Ruxsat olgan' ? esc(p.reason) : esc(w.position || 'Ishchi')}</div>`;
+    return { n: h ? 0 : 1, html: `<button class="li" data-act="openDay" data-w="${w.id}" data-d="${k}">${dial(w.id, i.hours, !!i.open)}<div class="grow"><div class="t ellip">${esc(w.name)}</div>${sub}${late ? `<div class="warn small">${lateText(late)}</div>` : ''}${i.missing ? '<div class="warn small">Ketish belgilanmagan</div>' : ''}</div>${has ? `<div class="stv-b">${i.stavka} kun<small>${hText(i.hours)}${i.manual ? ', qo‘lda' : ''}</small></div>` : st}</button>` };
   };
   const under = shown.filter(w => { const i = dayInfo(d, w.id); return i.shifts.length && !i.open && i.hours < 2 && i.stavka > 0; });
   const rows = shown.sort((a, b) => a.name.localeCompare(b.name)).map(row).sort((a, b) => a.n - b.n).map(r => r.html).join('');
@@ -844,10 +881,12 @@ VIEWS.davomat = () => {
   const crew = ws.map(w => { const os = openShift(w.id); return { w, os, i: dayInfo(os ? os.date : t, w.id), p: planOf(t, w.id) }; }).sort((a, b) => !!b.os - !!a.os || b.i.hours - a.i.hours);
   const inNow = crew.filter(c => c.os).length, came = ws.filter(w => dayInfo(t, w.id).shifts.length).length;
   const pend = list(S.requests).filter(r => r.status === 'pending').length;
-  const mate = ({ w, os, i, p }) => { const st = os ? `${hm(os.shift.in)} dan` : i.shifts.length || i.manual ? `${i.stavka} kun` : p ? (p.v === 'yes' ? 'chiqadi' : '<span class="bad">chiqmaydi</span>') : 'kelmagan'; return `<button class="mate ${os || i.shifts.length ? '' : 'off'}" data-act="openNow" data-w="${w.id}" data-d="${os ? os.date : t}">${dial(w.id, i.hours, !!os)}<b class="ellip">${esc(w.name.split(' ')[0])}</b><small>${st}</small></button>`; };
+  const gone = absent(), none = new Set(gone.map(w => w.id));
+  const mate = ({ w, os, i, p }) => { const st = os ? `<span class="${lateMin(os.date, w.id) ? 'warn' : ''}">${hm(os.shift.in)} dan</span>` : i.shifts.length || i.manual ? `${i.stavka} kun` : p && p.v === 'no' ? 'ruxsat olgan' : none.has(w.id) ? '<span class="bad">kelmadi</span>' : wday(t) === 0 ? 'dam olish' : 'kutilmoqda'; return `<button class="mate ${os || i.shifts.length ? '' : 'off'}" data-act="openNow" data-w="${w.id}" data-d="${os ? os.date : t}">${dial(w.id, i.hours, !!os)}<b class="ellip">${esc(w.name.split(' ')[0])}</b><small>${st}</small></button>`; };
   put($('#davTop'), `
     ${!S.workplace ? `<div class="card alert"><h3 style="margin-bottom:4px">Avval ish joyini belgilang</h3><p class="mut" style="margin-bottom:12px">Usiz ishchilar “Ishga keldim” tugmasini bosa olmaydi.</p><button class="btn hot" data-act="pickWorkplace">${ic('map-pin')}<span>Ish joyini belgilash</span></button></div>` : ''}
-    ${ws.length ? `<div class="now"><div><div class="hero-num">${inNow}<span class="mut"> / ${ws.length}</span></div><div class="mut" style="margin-top:7px">hozir ishda</div></div><div class="mut" style="text-align:right">${came ? `Bugun <b style="color:var(--text-primary)">${came} kishi</b> keldi` : 'Bugun hali hech kim kelmadi'}</div></div><div class="crew">${crew.map(mate).join('')}</div>` : ''}`);
+    ${ws.length ? `<div class="now"><div><div class="hero-num">${inNow}<span class="mut"> / ${ws.length}</span></div><div class="mut" style="margin-top:7px">hozir ishda</div></div><div class="mut" style="text-align:right">${came ? `Bugun <b style="color:var(--text-primary)">${came} kishi</b> keldi` : 'Bugun hali hech kim kelmadi'}</div></div><div class="crew">${crew.map(mate).join('')}</div>` : ''}
+    ${gone.length ? `<div class="card alert"><h3>${cfg('workStart')} da kelmadi: ${gone.length} kishi</h3><div class="chips">${gone.map(w => w.phone ? `<a class="chip" href="tel:${esc(w.phone.replace(/[^\d+]/g, ''))}">${ic('phone', 1)}${esc(w.name)}</a>` : `<button class="chip" data-act="openDay" data-w="${w.id}" data-d="${t}">${esc(w.name)}</button>`).join('')}</div></div>` : ''}`);
   put($('#davMid'), `
     ${pend ? `<button class="card alert" data-act="go" data-v="zayavka"><div class="row">${ic('inbox')}<b class="grow">${pend} ta zayavka javob kutmoqda</b>${ic('chevron-right')}</div></button>` : ''}
     <div class="plate quick">
@@ -875,14 +914,14 @@ VIEWS.kunlar = el => {
 
 function daySheet(wid, date) {
   openDyn(() => nameOf(wid), () => {
-    const i = dayInfo(date, wid), p = planOf(date, wid), w = worker(wid); if (!w) return null;
+    const i = dayInfo(date, wid), p = planOf(date, wid), w = worker(wid), late = lateMin(date, wid), edit = !isMe(wid); if (!w) return null;
     const cur = i.manual ? i.stavka : 'auto';
-    return `<p class="mut">${dFull(date)}${p ? ` — ${p.v === 'yes' ? 'chiqaman degan' : 'chiqmayman degan' + (p.reason ? ': ' + esc(p.reason) : '')}` : ''}</p>
-    <div class="card"><div class="stats"><div class="stat"><b>${i.stavka} kun</b><span>stavka</span></div><div class="stat"><b>${hText(i.hours)}</b><span>ishlagan</span></div>${canMoney() ? `<div class="stat"><b>${money(i.stavka * rateAt(w, date))}</b><span>so‘m</span></div>` : ''}</div></div>
-    ${i.shifts.length ? `<div class="card">${i.shifts.map((s, n) => `<div class="li"><div class="grow"><div class="t">${hm(s.in)} – ${s.out ? hm(s.out) : i.open === s ? 'hozir' : 'belgilanmagan'}</div><div class="mut small">${n + 1}-smena, ${esc(s.place || (s.manual ? 'qo‘lda kiritilgan' : 'joyi yo‘q'))}${s.note ? ' — ' + esc(s.note) : ''}${s.far ? `<span class="warn"> Ketishda ${distText(s.far)} uzoqda bosgan</span>` : ''}</div></div>${!s.out ? `<button class="btn mini" data-act="bossClose" data-w="${wid}" data-d="${date}" data-id="${s.id}">Yopish</button>` : ''}<button class="ibtn" data-act="delShift" data-w="${wid}" data-d="${date}" data-id="${s.id}" aria-label="Smenani o‘chirish">${ic('trash-2')}</button></div>`).join('')}</div>` : '<p class="mut">Bu kuni kelish belgilanmagan.</p>'}
-    <div class="field"><span>Stavkani o‘zingiz belgilang</span><div class="chips">${['auto', 0, .25, .5, 1, 1.25, 1.5].map(v => `<button class="chip ${v === cur ? 'on' : ''}" data-act="setStavka" data-w="${wid}" data-d="${date}" data-v="${v}">${v === 'auto' ? `Avto (${i.auto})` : v + ' kun'}</button>`).join('')}</div></div>
+    return `<p class="mut">${dFull(date)}${p && p.v === 'no' ? ', ruxsat olgan' : ''}</p>${late ? `<p class="warn"><b>${lateText(late)}</b></p>` : ''}
+    <div class="card"><div class="stats"><div class="stat"><b>${i.stavka} kun</b><span>stavka</span></div><div class="stat"><b>${hText(i.hours)}</b><span>ishlagan</span></div>${canMoney() && edit ? `<div class="stat"><b>${money(i.stavka * rateAt(w, date))}</b><span>so‘m</span></div>` : ''}</div></div>
+    ${i.shifts.length ? `<div class="card">${i.shifts.map((s, n) => `<div class="li"><div class="grow"><div class="t">${hm(s.in)} – ${s.out ? hm(s.out) : i.open === s ? 'hozir' : 'belgilanmagan'}</div><div class="mut small">${n + 1}-smena, ${esc(s.place || (s.manual ? 'qo‘lda kiritilgan' : 'joyi yo‘q'))}${s.note ? ' — ' + esc(s.note) : ''}${s.far ? `<span class="warn"> Ketishda ${distText(s.far)} uzoqda bosgan</span>` : ''}</div></div>${edit ? `${!s.out ? `<button class="btn mini" data-act="bossClose" data-w="${wid}" data-d="${date}" data-id="${s.id}">Yopish</button>` : ''}<button class="ibtn" data-act="delShift" data-w="${wid}" data-d="${date}" data-id="${s.id}" aria-label="Smenani o‘chirish">${ic('trash-2')}</button>` : ''}</div>`).join('')}</div>` : '<p class="mut">Bu kuni kelish belgilanmagan.</p>'}
+    ${!edit ? '<p class="mut small">O‘z davomatingizni boshliq o‘zgartiradi.</p>' : `<div class="field"><span>Stavkani o‘zingiz belgilang</span><div class="chips">${['auto', 0, .25, .5, 1, 1.25, 1.5].map(v => `<button class="chip ${v === cur ? 'on' : ''}" data-act="setStavka" data-w="${wid}" data-d="${date}" data-v="${v}">${v === 'auto' ? `Avto (${i.auto})` : v + ' kun'}</button>`).join('')}</div></div>
     ${i.shifts.length && i.hours < 2 && i.stavka > 0 ? `<button class="btn danger" data-act="setStavka" data-w="${wid}" data-d="${date}" data-v="0">2 soatga yetmadi: 0 kun qilish</button>` : ''}
-    <button class="btn" data-act="newManual" data-w="${wid}" data-d="${date}">${ic('clock-plus')}<span>Vaqtni qo‘lda kiritish</span></button>`;
+    <button class="btn" data-act="newManual" data-w="${wid}" data-d="${date}">${ic('clock-plus')}<span>Vaqtni qo‘lda kiritish</span></button>`}`;
   });
 }
 
@@ -891,7 +930,7 @@ VIEWS.qolda = el => {
   Object.keys(S.attendance || {}).forEach(d => Object.keys(S.attendance[d] || {}).forEach(w => dayInfo(d, w).shifts.filter(s => s.manual).forEach(s => rows.push({ d, w, s }))));
   rows.sort((a, b) => (b.s.ts || 0) - (a.s.ts || 0));
   put(el, `<button class="btn hot big" data-act="newManual">${ic('clock-plus')}<span>Vaqt kiritish</span></button><div class="sec"><h2>Kiritilganlar tarixi</h2></div>
-  ${rows.length ? `<div class="card">${rows.slice(0, 80).map(r => `<div class="li">${ava(r.w)}<div class="grow"><div class="t ellip">${esc(nameOf(r.w))}</div><div class="mut small num">${dName(r.d)}, ${hm(r.s.in)}–${r.s.out ? hm(r.s.out) : '?'}</div><div class="mut small">${esc(nameOf(r.s.by))} kiritgan${r.s.note ? ': ' + esc(r.s.note) : ''}</div></div><button class="ibtn" data-act="delShift" data-w="${r.w}" data-d="${r.d}" data-id="${r.s.id}" aria-label="O‘chirish">${ic('trash-2')}</button></div>`).join('')}</div>` : empty('clock-plus', 'Hali yozuv yo‘q', 'Telefoni o‘chib qolgan ishchining vaqtini shu yerda kiritasiz.')}`);
+  ${rows.length ? `<div class="card">${rows.slice(0, 80).map(r => `<div class="li">${ava(r.w)}<div class="grow"><div class="t ellip">${esc(nameOf(r.w))}</div><div class="mut small num">${dName(r.d)}, ${hm(r.s.in)}–${r.s.out ? hm(r.s.out) : '?'}</div><div class="mut small">${esc(nameOf(r.s.by))} kiritgan${r.s.note ? ': ' + esc(r.s.note) : ''}</div></div>${isMe(r.w) ? '' : `<button class="ibtn" data-act="delShift" data-w="${r.w}" data-d="${r.d}" data-id="${r.s.id}" aria-label="O‘chirish">${ic('trash-2')}</button>`}</div>`).join('')}</div>` : empty('clock-plus', 'Hali yozuv yo‘q', 'Telefoni o‘chib qolgan ishchining vaqtini shu yerda kiritasiz.')}`);
 };
 
 /* to'lov chizig'i: har bir avans alohida bo'lak */
@@ -925,7 +964,7 @@ function orderSheet(id) {
       ${o.status === 'new' ? `<button class="btn big" data-act="orderStatus" data-id="${id}" data-v="progress">Ishni boshladim</button>` : o.status === 'progress' ? `<button class="btn okb big" data-act="orderStatus" data-id="${id}" data-v="ready">${ic('check')}<span>Ish tayyor bo‘ldi</span></button>` : ''}${repHtml}`;
     return `<div class="seg five">${Object.entries(STAT).map(([k, v]) => `<button class="${o.status === k ? 'on' : ''}" data-act="orderStatus" data-id="${id}" data-v="${k}">${v[0]}</button>`).join('')}</div>
       ${canMoney() ? `<div class="card"><div class="stats"><div class="stat"><b>${money(o.total)}</b><span>kelishilgan</span></div><div class="stat"><b class="ok">${money(p)}</b><span>olindi</span></div><div class="stat"><b>${money(o.total - p)}</b><span>qoldi</span></div></div>${payBar(o, 'margin:14px 0 6px')}${ps.map((x, n) => `<div class="li"><div class="grow"><div class="t">${n + 1}-avans: ${som(x.amount)}</div><div class="mut small">${dName(x.date)}${x.note ? ', ' + esc(x.note) : ''}</div></div><button class="ibtn plain" data-act="delPay" data-id="${id}" data-p="${x.id}" aria-label="To‘lovni o‘chirish">${ic('trash-2')}</button></div>`).join('')}<div class="row" style="margin-top:10px"><button class="btn hot grow" data-act="newPay" data-id="${id}">${ic('plus')}<span>Avans olish</span></button><button class="btn grow" data-act="receipt" data-id="${id}">${ic('receipt')}<span>Chek</span></button></div></div>` : ''}
-      ${info}<div class="row"><button class="btn grow" data-act="editOrder" data-id="${id}">${ic('pencil')}<span>Tahrirlash</span></button><button class="btn danger" data-act="delOrder" data-id="${id}">${ic('trash-2')}<span>O‘chirish</span></button></div>${repHtml}`;
+      ${info}${isCrew() && (o.workers || {})[U.key] ? `<button class="btn big" data-act="report" data-id="${id}">${ic('camera')}<span>Rasm yoki video atchot</span></button>` : ''}<div class="row"><button class="btn grow" data-act="editOrder" data-id="${id}">${ic('pencil')}<span>Tahrirlash</span></button><button class="btn danger" data-act="delOrder" data-id="${id}">${ic('trash-2')}<span>O‘chirish</span></button></div>${repHtml}`;
   });
 }
 
@@ -964,11 +1003,12 @@ VIEWS.kassa = el => {
 
 VIEWS.menyu = el => {
   const pend = list(S.requests).filter(r => r.status === 'pending').length, low = list(S.materials).filter(m => m.min > 0 && m.qty <= m.min).length;
-  const row = ([v, i, t, sub, b]) => `<button class="li" data-act="go" data-v="${v}"><span class="tile">${ic(i)}</span><span class="grow"><span class="t">${t}</span><br><span class="mut small">${sub}</span></span>${b ? `<b class="badge">${b}</b>` : ''}${ic('chevron-right')}</button>`;
+  const leadN = workersOn().filter(w => isLead(w.id)).length, row = ([v, i, t, sub, b, act]) => `<button class="li" data-act="${act || 'go'}" data-v="${v}"><span class="tile">${ic(i)}</span><span class="grow"><span class="t">${t}</span><br><span class="mut small">${sub}</span></span>${b ? `<b class="badge">${b}</b>` : ''}${ic('chevron-right')}</button>`;
   const M = [
-    ['Kuzatuv', [['kunlar', 'calendar-days', 'Davomat kalendari', 'Kim qaysi kuni kelgani'], ['xarita', 'map', 'Manzil va GPS', S.workplace ? 'Ish joyi belgilangan' : 'Ish joyi belgilanmagan'], ['zayavka', 'inbox', 'Zayavkalar', pend ? 'Javob kutmoqda' : 'Yangisi yo‘q', pend], ['atchot', 'camera', 'Atchotlar', `${list(S.reports).length} ta rasm va video`], ['qolda', 'clock-plus', 'Qo‘lda davomat', 'Vaqt kiritish, tarix']]],
+    ...(isCrew() ? [['Mening ishim', [['kalendar', 'calendar-days', 'Kalendarim', 'Ishlagan kunlarim'], ['ishlar', 'hammer', 'Ishlarim', 'Menga berilgan zakazlar'], ['men', 'user', 'Hisobim', 'Avans, zayavka, instrument']]]] : []),
+    ['Kuzatuv', [...(isCrew() && canMoney() ? [['kassa', 'wallet', 'Kassa va hisob', 'Kirim, chiqim, oyliklar']] : []), ['kunlar', 'calendar-days', 'Davomat kalendari', 'Kim qaysi kuni kelgani'], ['xarita', 'map', 'Manzil va GPS', S.workplace ? 'Ish joyi belgilangan' : 'Ish joyi belgilanmagan'], ['zayavka', 'inbox', 'Zayavkalar', pend ? 'Javob kutmoqda' : 'Yangisi yo‘q', pend], ['atchot', 'camera', 'Atchotlar', `${list(S.reports).length} ta rasm va video`], ['qolda', 'clock-plus', 'Qo‘lda davomat', 'Vaqt kiritish, tarix']]],
     ['Sex', [['instrument', 'wrench', 'Instrumentlar', `${list(S.tools).length} xil`], ['ombor', 'package', 'Ombor', low ? `<span class="warn">${low} xil material kam qoldi</span>` : `${list(S.materials).length} xil material`]]],
-    ['Boshqaruv', [['ishchilar', 'users', 'Ishchilar', `${workersOn().length} kishi`], ['sozlama', 'settings', 'Sozlamalar', 'Parollar, ish tartibi, zaxira nusxa']]]];
+    ['Boshqaruv', [['ishchilar', 'users', 'Ishchilar', `${workersOn().length} kishi`], ...(U.key === 'admin' ? [['', 'badge-check', 'Admin huquqi berish', leadN ? `${leadN} ishchida bor` : 'Hech kimga berilmagan', 0, 'leads']] : []), ['sozlama', 'settings', 'Sozlamalar', U.key === 'admin' ? 'Parol, Telegram bot, zaxira nusxa' : 'Bildirishnoma, zaxira nusxa']]]];
   put(el, `${M.map(([h, R], n) => `<div class="sec" ${n ? '' : 'style="margin-top:0"'}><h2>${h}</h2></div><div class="card list">${R.map(row).join('')}</div>`).join('')}<button class="btn danger" style="margin-top:12px" data-act="logout">${ic('log-out')}<span>Chiqish</span></button>`);
 };
 
@@ -1060,10 +1100,11 @@ VIEWS.zayavka = el => {
   const R = list(S.requests).sort((a, b) => b.ts - a.ts), pend = R.filter(r => r.status === 'pending'), cur = V.reqTab === 'pending' ? pend : R.filter(r => r.status !== 'pending');
   const N = myNotes().slice(0, 40);
   put(el, `<div class="seg fit"><button class="${V.reqTab === 'pending' ? 'on' : ''}" data-act="reqTab" data-v="pending">Yangi (${pend.length})</button><button class="${V.reqTab === 'done' ? 'on' : ''}" data-act="reqTab" data-v="done">Javob berilgan</button><button class="${V.reqTab === 'notes' ? 'on' : ''}" data-act="reqTab" data-v="notes">Keldi-ketdi</button></div>
-  ${V.reqTab === 'notes' ? (N.length ? `<div class="card list">${N.map(noteRow).join('')}</div>` : empty('bell', 'Bildirishnoma yo‘q', 'Ishchilar kelib-ketganda shu yerda yoziladi.')) :
-    cur.map(r => `<div class="card"><div class="row">${ava(r.workerId)}<div class="grow"><b>${esc(nameOf(r.workerId))}</b><div class="mut small">${dName(dkey(r.ts))}, ${hm(r.ts)}</div></div><span class="tag ${r.status === 'ok' ? 'g' : r.status === 'no' ? 'r' : 'o'}">${r.status === 'ok' ? 'Tasdiqlandi' : r.status === 'no' ? 'Rad etildi' : REQ[r.type]}</span></div>${r.type === 'avans' ? `<div style="margin-top:14px">${big(r.amount, 'long')}</div>` : ''}${r.type === 'ruxsat' && r.date ? `<p style="margin-top:10px"><b>${dFull(r.date)}</b></p>` : ''}${r.text ? `<p class="break" style="margin-top:8px">${esc(r.text)}</p>` : ''}${r.status === 'pending' ? `<div class="row" style="margin-top:12px"><button class="btn danger grow" data-act="decide" data-id="${r.id}" data-v="no">Rad etish</button><button class="btn okb grow" data-act="decide" data-id="${r.id}" data-v="ok">${ic('check')}<span>Tasdiqlash</span></button></div>` : ''}</div>`).join('') || empty('inbox', V.reqTab === 'pending' ? 'Yangi zayavka yo‘q' : 'Hali javob berilmagan', 'Ishchi avans yoki ruxsat so‘rasa, shu yerda chiqadi.')}`);
+  ${V.reqTab === 'notes' ? (N.length ? notesHtml(N) : empty('bell', 'Bildirishnoma yo‘q', 'Ishchilar kelib-ketganda shu yerda yoziladi.')) :
+    cur.map(r => `<div class="card"><div class="row">${ava(r.workerId)}<div class="grow"><b>${esc(nameOf(r.workerId))}</b><div class="mut small">${dName(dkey(r.ts))}, ${hm(r.ts)}</div></div><span class="tag ${r.status === 'ok' ? 'g' : r.status === 'no' ? 'r' : 'o'}">${r.status === 'ok' ? 'Tasdiqlandi' : r.status === 'no' ? 'Rad etildi' : REQ[r.type]}</span></div>${r.type === 'avans' ? `<div style="margin-top:14px">${big(r.amount, 'long')}</div>` : ''}${r.type === 'ruxsat' && r.date ? `<p style="margin-top:10px"><b>${dFull(r.date)}</b></p>` : ''}${r.text ? `<p class="break" style="margin-top:8px">${esc(r.text)}</p>` : ''}${r.status === 'pending' && isMe(r.workerId) ? '<p class="mut small" style="margin-top:10px">O‘z zayavkangizga boshliq javob beradi.</p>' : r.status === 'pending' ? `<div class="row" style="margin-top:12px"><button class="btn danger grow" data-act="decide" data-id="${r.id}" data-v="no">Rad etish</button><button class="btn okb grow" data-act="decide" data-id="${r.id}" data-v="ok">${ic('check')}<span>Tasdiqlash</span></button></div>` : ''}</div>`).join('') || empty('inbox', V.reqTab === 'pending' ? 'Yangi zayavka yo‘q' : 'Hali javob berilmagan', 'Ishchi avans yoki ruxsat so‘rasa, shu yerda chiqadi.')}`);
 };
-const noteRow = n => `<button class="li" data-act="noteGo" data-v="${esc(n.view)}">${ava(n.from)}<div class="grow"><div class="break">${esc(n.text)}</div><div class="mut small">${dkey(n.ts) === today() ? 'Bugun' : dName(dkey(n.ts))}, ${hm(n.ts)}</div></div></button>`;
+const noteRow = n => `<div class="li note"><button class="row grow" data-act="noteGo" data-v="${esc(n.view)}">${ava(n.from)}<span class="grow"><span class="break">${esc(noteText(n))}</span><br><span class="mut small">${dkey(n.ts) === today() ? 'Bugun' : dName(dkey(n.ts))}, ${hm(n.ts)}</span></span></button><button class="ibtn plain" data-act="delNote" data-id="${n.id}" aria-label="Xabarni o‘chirish">${ic('trash-2')}</button></div>`;
+const notesHtml = N => `<div class="card list" style="--in-l:68px">${N.map(noteRow).join('')}</div><button class="btn danger" data-act="clearNotes">${ic('trash-2')}<span>Hammasini o‘chirish</span></button>`;
 VIEWS.atchot = el => { const R = list(S.reports).sort((a, b) => b.ts - a.ts).slice(0, 60); put(el, R.map(r => reportCard(r, true)).join('') || empty('camera', 'Hali atchot yo‘q', 'Ishchilar yuborgan rasm va videolar shu yerda yig‘iladi.')); };
 
 const free = t => t.qty - vals(t.holders).reduce((s, h) => s + h.qty, 0);
@@ -1077,13 +1118,20 @@ VIEWS.ombor = el => {
   put(el, `<button class="btn hot big" data-act="newMaterial">${ic('plus')}<span>Material qo‘shish</span></button>${M.length ? `<div class="card">${M.map(m => { const low = m.min > 0 && m.qty <= m.min; return `<div class="li"><button class="grow" style="text-align:left" data-act="editMaterial" data-id="${m.id}"><div class="t break">${esc(m.name)}</div><div class="small ${low ? 'warn' : 'mut'}">${low ? 'Kam qoldi, olish kerak' : 'Bosib tahrirlang'}</div></button><div class="step"><button class="ibtn" data-act="stock" data-id="${m.id}" data-n="-1" aria-label="Kamaytirish">${ic('minus')}</button><b>${+(+m.qty).toFixed(2)}<small>${esc(m.unit)}</small></b><button class="ibtn" data-act="stock" data-id="${m.id}" data-n="1" aria-label="Ko‘paytirish">${ic('plus')}</button></div></div>`; }).join('')}</div>` : empty('package', 'Ombor bo‘sh', 'Profil, list, elektrod kabi materiallarni qo‘shing.')}`);
 };
 VIEWS.ishchilar = el => {
-  put(el, `<button class="btn hot big" data-act="newWorker">${ic('plus')}<span>Yangi ishchi</span></button>${workersOn().map(w => `<div class="card"><div class="row">${ava(w.id)}<div class="grow"><b class="ellip" style="display:block">${esc(w.name)}</b><div class="mut small">${esc(w.position || 'Ishchi')}</div></div>${w.phone ? `<a class="ibtn" href="tel:${esc(w.phone.replace(/[^\d+]/g, ''))}" aria-label="Qo‘ng‘iroq">${ic('phone')}</a>` : ''}</div><div style="margin-top:8px"><div class="kv"><span>Login / parol</span><span class="break">${w.login ? `${esc(w.login)} / ${esc(w.pass)}` : '<span class="warn">Berilmagan, “Tahrirlash”ni bosing</span>'}</span></div>${canMoney() ? `<div class="kv"><span>Oylik</span><span>${som(salaryAt(w, today()))}</span></div><div class="kv"><span>1 kun (shu oyda)</span><span>${som(rateAt(w, today()))}</span></div>` : ''}${w.card ? `<div class="kv"><span>Karta</span><span class="num">${esc(w.card)}</span></div>` : ''}</div><div class="row" style="margin-top:10px"><button class="btn grow" data-act="editWorker" data-id="${w.id}">${ic('pencil')}<span>Tahrirlash</span></button><button class="ibtn" data-act="showCreds" data-id="${w.id}" aria-label="Loginni yuborish">${ic('share-2')}</button><button class="ibtn" data-act="delWorker" data-id="${w.id}" aria-label="Ishchini o‘chirish">${ic('trash-2')}</button></div></div>`).join('') || empty('users', 'Ishchi yo‘q', 'Ishchi qo‘shing, login va paroli tayyor bo‘ladi.')}`);
+  put(el, `<button class="btn hot big" data-act="newWorker">${ic('plus')}<span>Yangi ishchi</span></button>${workersOn().map(w => `<div class="card"><div class="row">${ava(w.id)}<div class="grow"><b class="ellip" style="display:block">${esc(w.name)}</b><div class="mut small">${esc(w.position || 'Ishchi')}</div></div>${isLead(w.id) ? '<span class="tag o">Admin</span>' : ''}${w.phone ? `<a class="ibtn" href="tel:${esc(w.phone.replace(/[^\d+]/g, ''))}" aria-label="Qo‘ng‘iroq">${ic('phone')}</a>` : ''}</div><div style="margin-top:8px"><div class="kv"><span>Login / parol</span><span class="break">${isCrew() && isLead(w.id) && !isMe(w.id) ? 'Boshliqda' : w.login ? `${esc(w.login)} / ${esc(w.pass)}` : '<span class="warn">Berilmagan, “Tahrirlash”ni bosing</span>'}</span></div>${canMoney() ? `<div class="kv"><span>Oylik</span><span>${som(salaryAt(w, today()))}</span></div>${isMe(w.id) ? '' : `<div class="kv"><span>1 kun (shu oyda)</span><span>${som(rateAt(w, today()))}</span></div>`}` : ''}${w.card ? `<div class="kv"><span>Karta</span><span class="num">${esc(w.card)}</span></div>` : ''}</div>${isCrew() && isLead(w.id) && !isMe(w.id) ? '' : `<div class="row" style="margin-top:10px"><button class="btn grow" data-act="editWorker" data-id="${w.id}">${ic('pencil')}<span>Tahrirlash</span></button><button class="ibtn" data-act="showCreds" data-id="${w.id}" aria-label="Loginni yuborish">${ic('share-2')}</button>${isMe(w.id) ? '' : `<button class="ibtn" data-act="delWorker" data-id="${w.id}" aria-label="Ishchini o‘chirish">${ic('trash-2')}</button>`}</div>`}</div>`).join('') || empty('users', 'Ishchi yo‘q', 'Ishchi qo‘shing, login va paroli tayyor bo‘ladi.')}`);
 };
 
+/* admin huquqi berish: boshliq belgilagan ishchida boshqaruv oynalari ochiladi */
+const tgl = (on, act, id, t, sub) => `<button class="switch li" role="switch" aria-checked="${on}" data-act="${act}" data-id="${id}">${id ? ava(id) : ''}<span><b>${t}</b><small>${sub}</small></span><i></i></button>`;
+const leadsHtml = () => shield === 'old' || shield === 'open' ? `<div class="card stack"><p>Bu imkoniyat ishlashi uchun Firebase’dagi qoidalarni bir marta yangilash kerak.</p><button class="btn hot big" data-act="shield">${ic('lock-keyhole')}<span>Yangilash</span></button></div>` : `<p class="mut">Yoqilgan ishchi davomat, zakaz, zayavka, ombor va ishchilarni siz kabi boshqaradi. O‘z davomati va zayavkasini o‘zi o‘zgartira olmaydi.</p>
+  ${workersOn().length ? `<div class="card list" style="--in-l:68px">${workersOn().map(w => tgl(isLead(w.id), 'lead', w.id, esc(w.name), esc(w.position || 'Ishchi'))).join('')}</div>` : '<p class="mut">Avval ishchi qo‘shing.</p>'}
+  <div class="card">${tgl(cfg('prorabKassa'), 'leadKassa', '', 'Kassani ham ko‘rsin', 'Pul bo‘limi, zakaz summalari va hamma ishchilarning oyligi')}</div>`;
+
 function fillSettings() {
-  const f = $('#authForm'), a = S.auth || {}, adm = U.role === 'admin';
+  const f = $('#authForm'), a = S.auth || {}, adm = U.role === 'admin', g = (R.adm || {}).tg || {}, F2 = $('#tgForm');
   for (const k in a) if (f[k]) f[k].value = a[k];
-  $('#authAdminBlock').hidden = !adm; $('#rulesCard').hidden = !adm; $('.form-err', f).hidden = true;
+  f.hidden = F2.hidden = $('#rulesCard').hidden = !adm; $('.form-err', f).hidden = $('.form-err', F2).hidden = true;
+  F2.elements.token.value = g.token || ''; F2.elements.chat.value = g.chat || '';
   $$('[data-set]').forEach(i => { i.checked = !!cfg(i.dataset.set); });
 }
 const deviceHtml = () => {
@@ -1091,16 +1139,33 @@ const deviceHtml = () => {
   return `<div class="card stack"><h3>Shu telefon</h3>${np === 'granted' ? '<p class="ok">Bildirishnomalar yoqilgan</p>' : np === 'denied' ? '<p class="warn">Bildirishnomalar telefon sozlamasida taqiqlangan</p>' : np === 'default' ? `<button class="btn" data-act="askNotif">${ic('bell')}<span>Bildirishnomalarni yoqish</span></button>` : ''}${inst ? '' : `<button class="btn" data-act="install">${ic('smartphone')}<span>Telefonga o‘rnatish</span></button>`}<button class="btn" data-act="refresh">${ic('refresh-cw')}<span>Ma’lumotni yangilash</span></button></div>`;
 };
 const shieldHtml = () => shield === 'ok'
-  ? `<div class="empty">${ic('lock-keyhole')}<b>Himoya yoqilgan</b>Baza begonalarga yopiq.</div><div class="card"><p>Ishchilarga yangi login va parolni yuboring: Menyu, Ishchilar.</p></div><button class="btn hot big" data-act="noteGo" data-v="ishchilar">${ic('users')}<span>Ishchilarga o‘tish</span></button>`
-  : `<div class="card"><h3>1. Qoidalarni nusxalang</h3><button class="btn hot big" data-act="copyRules">${ic('clipboard-list')}<span>Nusxalash</span></button></div>
+  ? `<div class="empty">${ic('lock-keyhole')}<b>Himoya yoqilgan</b>Baza begonalarga yopiq.</div><div class="card"><p>Ishchilarning login va paroli “Ishchilar” bo‘limida turadi.</p></div><button class="btn hot big" data-act="noteGo" data-v="ishchilar">${ic('users')}<span>Ishchilarga o‘tish</span></button>`
+  : `${shield === 'old' ? '<p class="mut">Admin huquqi va Telegram bot uchun bazaga yangi qoidalar kerak. Bir marta qilinadi, ma’lumotlar o‘zgarmaydi.</p>' : ''}<div class="card"><h3>1. Qoidalarni nusxalang</h3><button class="btn hot big" data-act="copyRules">${ic('clipboard-list')}<span>Nusxalash</span></button></div>
   <div class="card stack"><h3>2. Firebase’ga qo‘ying</h3><p>Rules bo‘limidagi eski yozuvni to‘liq o‘chiring, nusxani qo‘ying va <b>Publish</b> tugmasini bosing.</p><a class="btn" target="_blank" rel="noopener" href="https://console.firebase.google.com/project/${PROJECT}/database/${PROJECT}-default-rtdb/rules">${ic('database')}<span>Rules bo‘limini ochish</span></a></div>
-  <div class="card stack"><h3>3. Tekshiring</h3><p>Ilova bazaga begona bo‘lib kirib ko‘radi.</p><button class="btn" data-act="checkShield">${ic('lock-keyhole')}<span>Tekshirish</span></button></div>`;
+  <div class="card stack"><h3>3. Tekshiring</h3><p>Ilova qoidalar to‘g‘ri qo‘yilganini tekshiradi.</p><button class="btn" data-act="checkShield">${ic('lock-keyhole')}<span>Tekshirish</span></button></div>`;
 function shieldBanner() {
-  const b = $('#banner'); if (!U || U.role !== 'admin') return; b.hidden = shield !== 'open';
-  if (shield === 'open') b.innerHTML = `<p>Baza hali ochiq: himoyaning oxirgi qadami qoldi.</p><button class="btn hot" data-act="shield">Davom etish</button>`;
+  const b = $('#banner'); if (!U || U.role !== 'admin') return; b.hidden = shield !== 'open' && shield !== 'old';
+  if (!b.hidden) b.innerHTML = `<p>${shield === 'old' ? 'Admin huquqi va Telegram bot uchun baza qoidalarini yangilang.' : 'Baza hali ochiq: himoyaning oxirgi qadami qoldi.'}</p><button class="btn hot" data-act="shield">Davom etish</button>`;
 }
-const shieldCard = () => U.role !== 'admin' ? '' : `<div class="card stack"><h3>Baza himoyasi</h3><p class="${shield === 'ok' ? 'ok' : shield ? 'warn' : 'mut'}">${shield === 'ok' ? 'Yoqilgan, begonalar kira olmaydi' : shield ? 'Baza hali ochiq' : 'Tekshirilmagan'}</p>${shield === 'ok' ? '' : `<button class="btn" data-act="shield">${ic('lock-keyhole')}<span>Himoyani yoqish</span></button>`}</div>`;
-VIEWS.sozlama = () => put($('#deviceCard'), `<div class="stack">${shieldCard()}${deviceHtml()}<div class="card stack"><h3>Ma’lumotlar</h3><p class="${syncState === 'on' ? 'ok' : syncState === 'busy' ? 'mut' : 'warn'}">${syncState === 'on' ? 'Hamma telefonlar bilan ulangan' : syncState === 'busy' ? 'Yangilanmoqda' : SYNC_ERR[syncState]}</p><button class="btn" data-act="backup">${ic('database')}<span>Zaxira nusxani yuklab olish</span></button>${U.role === 'admin' ? `<button class="btn" data-act="cleanMedia">${ic('trash-2')}<span>30 kundan eski media fayllarni tozalash</span></button>` : ''}${U.role === 'admin' && localStorage.getItem('sr_workers_v4') ? `<button class="btn" data-act="importOld">${ic('download')}<span>Eski ilovadagi ma’lumotni ko‘chirish</span></button>` : ''}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button></div>`);
+const shieldCard = () => U.role !== 'admin' ? '' : `<div class="card stack"><h3>Baza himoyasi</h3><p class="${shield === 'ok' ? 'ok' : shield ? 'warn' : 'mut'}">${shield === 'ok' ? 'Yoqilgan, begonalar kira olmaydi' : shield === 'old' ? 'Yoqilgan, lekin qoidalarni yangilash kerak' : shield ? 'Baza hali ochiq' : 'Tekshirilmagan'}</p>${shield === 'ok' ? '' : `<button class="btn" data-act="shield">${ic('lock-keyhole')}<span>${shield === 'old' ? 'Qoidalarni yangilash' : 'Himoyani yoqish'}</span></button>`}</div>`;
+VIEWS.sozlama = () => { if (U.key === 'admin') put($('#tgState'), tgState()); put($('#deviceCard'), `<div class="stack">${shieldCard()}${deviceHtml()}<div class="card stack"><h3>Ma’lumotlar</h3><p class="${syncState === 'on' ? 'ok' : syncState === 'busy' ? 'mut' : 'warn'}">${syncState === 'on' ? 'Hamma telefonlar bilan ulangan' : syncState === 'busy' ? 'Yangilanmoqda' : SYNC_ERR[syncState]}</p><button class="btn" data-act="backup">${ic('database')}<span>Zaxira nusxani yuklab olish</span></button>${U.role === 'admin' ? `<button class="btn" data-act="cleanMedia">${ic('trash-2')}<span>30 kundan eski media fayllarni tozalash</span></button>` : ''}${U.role === 'admin' && localStorage.getItem('sr_workers_v4') ? `<button class="btn" data-act="importOld">${ic('download')}<span>Eski ilovadagi ma’lumotni ko‘chirish</span></button>` : ''}</div><button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button></div>`); };
+
+/* ---------- Telegram bot ----------
+   Token faqat adm/tg da (boshliq va bot akkaunti o'qiydi). Soat 08:00 dagi xabarni GitHub'dagi .github/bot.mjs yuboradi */
+const REPO = 'abdhikmatilloxon2009-hub/SamRaf-Davomat';
+async function tgSend(token, chat, text) {   // xato bo'lsa matnini qaytaradi
+  let r, d; try { r = await http(`https://api.telegram.org/bot${token}/sendMessage`, { method: 'POST', body: new URLSearchParams({ chat_id: chat, text }) }); d = await r.json(); } catch { return 'Telegramga ulanib bo‘lmadi. Internetni tekshirib, qayta bosing.'; }
+  if (d.ok) return ''; const e = String(d.description || '');
+  return r.status === 401 || r.status === 404 ? 'Token noto‘g‘ri. BotFather bergan tokenni qayta nusxalang.' : /chat not found/i.test(e) ? 'Gruppa topilmadi. ID raqamini va bot gruppaga qo‘shilganini tekshiring.' : /kicked|not a member|blocked/i.test(e) ? 'Bot gruppadan chiqarilgan, uni qayta qo‘shing.' : /rights|administrator/i.test(e) ? 'Bot yozish huquqiga ega emas. Uni gruppa yoki kanalda admin qiling.' : 'Telegram javobi: ' + e;
+}
+/* oxirgi ish kunida bot tekshirgan bo'lishi kerak; bo'lmasa GitHub'dagi jadval to'xtagan */
+const botLate = () => { const b = (R.boss || {}).bot || {}; let d = today(); if (now() < at(d, cfg('workStart')) + 36e5) d = addDays(d, -1); while (wday(d) === 0) d = addDays(d, -1); return !!b.ts && dkey(b.ts) < d; };
+const tgState = () => { const g = (R.adm || {}).tg, b = (R.boss || {}).bot || {}, when = b.ts && `${dkey(b.ts) === today() ? 'bugun' : dName(dkey(b.ts))}, ${hm(b.ts)}`;
+  return !g ? '<p class="mut">Ulanmagan</p>' : !b.ts ? `<p class="warn">Bot tayyor, oxirgi qadam qoldi: GitHub’ga ulash.</p><button type="button" class="btn" data-act="tgLink">${ic('lock-keyhole')}<span>GitHub’ga ulash</span></button>` : botLate() ? `<p class="warn">Bot to‘xtab qolgan. Oxirgi tekshiruv: ${when}. GitHub’da Enable workflow yoki Run workflow tugmasini bosing.</p><a class="btn" target="_blank" rel="noopener" href="https://github.com/${REPO}/actions/workflows/telegram.yml">${ic('send')}<span>GitHub’ni ochish</span></a>` : `<p class="ok">Ulangan. Oxirgi tekshiruv: ${when}</p>`; };
+const tgLinkHtml = () => `<p class="mut">Ertalab hamma telefon yopiq bo‘lsa ham xabar borishi uchun bot GitHub’da ishlaydi. Unga bitta maxfiy kalit kerak, bir marta qo‘yiladi.</p>
+  <div class="card stack"><h3>1. Kalitni nusxalang</h3><button class="btn hot big" data-act="tgKey">${ic('copy')}<span>Kalitni nusxalash</span></button></div>
+  <div class="card stack"><h3>2. GitHub’ga qo‘ying</h3><p><b>Name</b> ga <b>SAMRAF_BOT</b> deb yozing. <b>Secret</b> ga nusxani qo‘ying va <b>Add secret</b> ni bosing.</p><a class="btn" target="_blank" rel="noopener" href="https://github.com/${REPO}/settings/secrets/actions/new">${ic('lock-keyhole')}<span>GitHub’ni ochish</span></a></div>
+  <div class="card stack"><h3>3. Sinab ko‘ring</h3><p><b>Run workflow</b> ni bosing, keyin ochilgan yashil <b>Run workflow</b> ni bosing. Bir daqiqada Telegramga xabar keladi.</p><a class="btn" target="_blank" rel="noopener" href="https://github.com/${REPO}/actions/workflows/telegram.yml">${ic('send')}<span>Sinash sahifasi</span></a></div>`;
 
 /* ---------- chek va vedomost ---------- */
 let paperText = '', paperName = '';
@@ -1128,14 +1193,93 @@ async function saveFile(name, body, type) {
   if (navigator.standalone && navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch { /* bekor qilindi */ } return; }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 9000);
 }
+/* ---------- Excel hisobot (.xlsx) ----------
+   Kutubxonasiz: xlsx bu siqilmagan zip ichidagi XML fayllar */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = b => { let c = ~0; for (const x of b) c = CRC[(c ^ x) & 255] ^ (c >>> 8); return ~c >>> 0; };
+function zip(files) {
+  const E = new TextEncoder(), out = [], dir = []; let off = 0;
+  const head = (sig, a) => { const v = new DataView(new ArrayBuffer(4 + a.reduce((n, [z]) => n + z, 0))); v.setUint32(0, sig, true); let o = 4; for (const [z, x] of a) { z === 2 ? v.setUint16(o, x, true) : v.setUint32(o, x, true); o += z; } return new Uint8Array(v.buffer); };
+  for (const [name, text] of files) {
+    const n = E.encode(name), b = E.encode(text), c = crc32(b), m = [[2, 20], [2, 0x800], [2, 0], [2, 0], [2, 0x5C21], [4, c], [4, b.length], [4, b.length], [2, n.length], [2, 0]];
+    dir.push(head(0x02014b50, [[2, 20], ...m, [2, 0], [2, 0], [2, 0], [4, 0], [4, off]]), n); const h = head(0x04034b50, m); out.push(h, n, b); off += h.length + n.length + b.length;
+  }
+  const z = dir.reduce((a, b) => a + b.length, 0); return new Blob([...out, ...dir, head(0x06054b50, [[2, 0], [2, 0], [2, files.length], [2, files.length], [4, z], [4, off], [2, 0]])]);
+}
+const xcol = n => { let r = ''; for (n++; n; n = (n - 1) / 26 | 0) r = String.fromCharCode(65 + (n - 1) % 26) + r; return r; };
+const xref = (r, c) => xcol(c) + (r + 1);
+/* uslublar: [shrift, fon, chiziq, tekislash, son ko'rinishi] */
+const XF = (() => {
+  const S = {}, L = [], add = (k, ...v) => { S[k] = L.push(v); }, NUM = 3, DEC = 164, SOM = 165;
+  add('title', 1, 2, 0, 'l'); add('sub', 2, 2, 0, 'l'); add('head', 3, 2, 1, 'cw'); add('note', 7, 0, 0, 'lw');
+  for (const z of ['', 'z']) { const f = z ? 3 : 0; add('t' + z, 0, f, 1, 'l'); add('b' + z, 4, f, 1, 'l'); add('c' + z, 0, f, 1, 'c'); add('n' + z, 0, f, 1, 'r', NUM); add('d' + z, 0, f, 1, 'r', DEC); add('s' + z, 0, f, 1, 'r', SOM); add('g' + z, 5, f, 1, 'r', SOM); add('r' + z, 6, f, 1, 'r', SOM); add('w' + z, 8, f, 1, 'c', NUM); }
+  add('net', 4, 4, 1, 'r', SOM); add('days', 4, 4, 1, 'r', DEC); add('neg', 6, 5, 1, 'r', SOM); add('tt', 4, 4, 2, 'l'); add('tn', 4, 4, 2, 'r', NUM); add('td', 4, 4, 2, 'r', DEC); add('ts', 4, 4, 2, 'r', SOM); add('tc', 4, 4, 2, 'c');
+  add('q1', 5, 6, 1, 'c', DEC); add('qh', 8, 4, 1, 'c', DEC); add('qx', 9, 7, 1, 'c', DEC); add('q0', 6, 5, 1, 'c'); add('qr', 10, 8, 1, 'c'); add('qs', 7, 9, 1, 'c'); add('qe', 7, 0, 1, 'c'); add('hs', 11, 2, 1, 'cw');
+  return { S, L };
+})();
+function xStyles() {
+  const font = (sz, col, b) => `<font>${b ? '<b/>' : ''}<sz val="${sz}"/><color rgb="FF${col}"/><name val="Calibri"/><family val="2"/></font>`, fill = c => `<fill><patternFill patternType="solid"><fgColor rgb="FF${c}"/><bgColor indexed="64"/></patternFill></fill>`, side = (k, s, c) => `<${k} style="${s}"><color rgb="FF${c}"/></${k}>`, box = (c, top) => `<border>${side('left', 'thin', c)}${side('right', 'thin', c)}${top ? side('top', 'medium', 'E0A63C') : side('top', 'thin', c)}${side('bottom', 'thin', c)}<diagonal/></border>`;
+  const F = [font(11, '1B2236'), font(18, 'FFFFFF', 1), font(11, 'E8C98A'), font(11, 'FFFFFF', 1), font(11, '0B1328', 1), font(11, '1F6B4F', 1), font(11, 'A8322A', 1), font(10, '6A7286'), font(11, '8A5A00', 1), font(11, 'FFFFFF', 1), font(11, '2F4A86', 1), font(11, 'F0B84E', 1)];
+  const G = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>', ...['0B1328', 'F6F7FB', 'FBF0D9', 'FBE3E0', 'DDF1E6', '1F6B4F', 'E1E8F8', 'ECEEF4'].map(fill)];
+  const al = { l: '<alignment horizontal="left" vertical="center" indent="1"/>', lw: '<alignment horizontal="left" vertical="top" wrapText="1"/>', c: '<alignment horizontal="center" vertical="center"/>', cw: '<alignment horizontal="center" vertical="center" wrapText="1"/>', r: '<alignment horizontal="right" vertical="center" indent="1"/>' };
+  return `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="0.##"/><numFmt numFmtId="165" formatCode="#,##0;\\-#,##0;\\–"/></numFmts><fonts count="${F.length}">${F.join('')}</fonts><fills count="${G.length}">${G.join('')}</fills><borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border>${box('D5DAE6')}${box('D5DAE6', 1)}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${XF.L.length + 1}"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>${XF.L.map(([f, g, b, a, n = 0]) => `<xf numFmtId="${n}" fontId="${f}" fillId="${g}" borderId="${b}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">${al[a]}</xf>`).join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+}
+/* q: {name, title, sub, head, rows, total, w (ustun kengligi), left (qotirilgan ustunlar), notes}. Katak: [qiymat, uslub, formula] */
+function xSheet(q, idx) {
+  const X = v => String(v).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])), n = q.w.length, R1 = [];
+  const cell = (r, c, v, s, f) => `<c r="${xref(r, c)}" s="${XF.S[s]}"${f || typeof v === 'number' ? '' : v === '' || v == null ? '' : ' t="inlineStr"'}>${f ? `<f>${X(f)}</f><v>${v}</v>` : typeof v === 'number' ? `<v>${v}</v>` : v === '' || v == null ? '' : `<is><t xml:space="preserve">${X(v)}</t></is>`}</c>`;
+  const row = (r, ht, cells) => R1.push(`<row r="${r + 1}" ht="${ht}" customHeight="1">${cells}</row>`), band = (r, ht, v, s) => row(r, ht, q.w.map((_, c) => cell(r, c, c ? '' : v, s)).join(''));
+  band(0, 32, q.title, 'title'); band(1, 22, q.sub, 'sub'); row(2, q.hh || 34, q.head.map((h, c) => Array.isArray(h) ? cell(2, c, h[0], h[1]) : cell(2, c, h, 'head')).join(''));
+  q.rows.forEach((a, i) => row(3 + i, 21, a.map((x, c) => cell(3 + i, c, x[0], x[1] + (i % 2 && XF.S[x[1] + 'z'] ? 'z' : ''), x[2])).join('')));
+  let r = 3 + q.rows.length; if (q.total) { row(r, 25, q.total.map((x, c) => cell(r, c, ...x)).join('')); r++; }
+  const M = [`A1:${xref(0, n - 1)}`, `A2:${xref(1, n - 1)}`]; r++; for (const t of q.notes || []) { row(r, 18, cell(r, 0, t, 'note')); M.push(`A${r + 1}:${xref(r, n - 1)}`); r++; }
+  return `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FF${q.tab}"/><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView showGridLines="0"${idx ? '' : ' tabSelected="1"'} workbookViewId="0"><pane${q.left ? ` xSplit="${q.left}"` : ''} ySplit="3" topLeftCell="${xref(3, q.left || 0)}" activePane="${q.left ? 'bottomRight' : 'bottomLeft'}" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/><cols>${q.w.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${R1.join('')}</sheetData>${q.filter && q.rows.length ? `<autoFilter ref="A3:${xref(2 + q.rows.length, n - 1)}"/>` : ''}<mergeCells count="${M.length}">${M.map(m => `<mergeCell ref="${m}"/>`).join('')}</mergeCells><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
+}
+function xlsx(Q) {
+  const H = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', NS = 'http://schemas.openxmlformats.org/', rel = (i, t, to) => `<Relationship Id="rId${i}" Type="${NS}officeDocument/2006/relationships/${t}" Target="${to}"/>`, ct = 'application/vnd.openxmlformats-officedocument.spreadsheetml.';
+  return zip([
+    ['[Content_Types].xml', `${H}<Types xmlns="${NS}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${ct}sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${ct}styles+xml"/>${Q.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${ct}worksheet+xml"/>`).join('')}</Types>`],
+    ['_rels/.rels', `${H}<Relationships xmlns="${NS}package/2006/relationships">${rel(1, 'officeDocument', 'xl/workbook.xml')}</Relationships>`],
+    ['xl/workbook.xml', `${H}<workbook xmlns="${NS}spreadsheetml/2006/main" xmlns:r="${NS}officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${Q.map((q, i) => `<sheet name="${q.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets><definedNames>${Q.map((q, i) => q.filter && q.rows.length ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${q.name}'!$A$3:$${xcol(q.w.length - 1)}$${3 + q.rows.length}</definedName>` : '').join('')}${Q.map((q, i) => `<definedName name="_xlnm.Print_Titles" localSheetId="${i}">'${q.name}'!$1:$3</definedName>`).join('')}</definedNames><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `${H}<Relationships xmlns="${NS}package/2006/relationships">${Q.map((_, i) => rel(i + 1, 'worksheet', `worksheets/sheet${i + 1}.xml`)).join('')}${rel(Q.length + 1, 'styles', 'styles.xml')}</Relationships>`],
+    ['xl/styles.xml', H + xStyles()], ...Q.map((q, i) => [`xl/worksheets/sheet${i + 1}.xml`, H + xSheet(q, i)])]);
+}
 function excel() {
-  const ym = V.kYm, dn = daysIn(ym), n = v => `<td style="mso-number-format:'\\#\\,\\#\\#0'">${Math.round(v)}</td>`, x = v => `<td>${v}</td>`, t = v => `<td style="mso-number-format:'\\@'">${esc(v)}</td>`, h = a => `<tr>${a.map(v => `<th style="background:#0B1328;color:#ffffff">${v}</th>`).join('')}</tr>`;
-  const ws = list(S.workers).map(w => ({ w, s: monthStats(w.id, ym) })).filter(q => !q.w.deleted || q.s.days.length || q.s.ops.length), C = list(S.cash).filter(c => c.date.startsWith(ym)).sort((a, b) => a.date.localeCompare(b.date));
-  const tot = k => ws.reduce((s, q) => s + q.s[k], 0);
-  saveFile(`SamRaf_${ym}.xls`, `\ufeff<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body>
-  <table border="1"><tr><th colspan="11">SAMRAF — ${mName(ym)}, ${workdays(ym)} ish kuni</th></tr>${h(['Ishchi', 'Oylik', 'Kelgan kun', 'Stavka', 'Soat', 'Hisoblandi', 'Bonus', 'Jarima', 'Avans', 'Berilgan oylik', 'Qoldiq'])}${ws.map(({ w, s }) => `<tr>${t(w.name)}${n(salaryAt(w, ym + '-31'))}${x(s.came)}${x(+s.stavka.toFixed(2))}${x(+s.hours.toFixed(1))}${n(s.earned)}${n(s.bonus)}${n(s.jarima)}${n(s.avans)}${n(s.oylik)}${n(s.net)}</tr>`).join('')}<tr><th>Jami</th><td></td>${x(tot('came'))}${x(+tot('stavka').toFixed(2))}${x(+tot('hours').toFixed(1))}${['earned', 'bonus', 'jarima', 'avans', 'oylik', 'net'].map(k => n(tot(k))).join('')}</tr></table><br>
-  <table border="1"><tr><th colspan="${dn + 1}">Davomat (stavka)</th></tr>${h(['Ishchi', ...Array.from({ length: dn }, (_, i) => i + 1)])}${ws.map(({ w }) => `<tr>${t(w.name)}${Array.from({ length: dn }, (_, i) => { const q = dayInfo(`${ym}-${pad(i + 1)}`, w.id); return x(q.rec ? q.stavka : ''); }).join('')}</tr>`).join('')}</table><br>
-  <table border="1"><tr><th colspan="5">Kassa</th></tr>${h(['Sana', 'Turi', 'Ishchi', 'Izoh', 'Summa'])}${C.map(c => `<tr>${t(c.date)}${t(CASH[c.type][0])}${t(c.workerId ? nameOf(c.workerId) : '')}${t(c.note || '')}${n(c.amount)}</tr>`).join('')}</table></body></html>`, 'application/vnd.ms-excel');
+  const ym = V.kYm, dn = daysIn(ym), t = today(), day = i => `${ym}-${pad(i + 1)}`, DD = d => d.split('-').reverse().join('.'), D = Array.from({ length: dn }, (_, i) => day(i)), wd = d => WD[(wday(d) + 6) % 7];
+  const ws = list(S.workers).map(w => ({ w, s: monthStats(w.id, ym) })).filter(q => !q.w.deleted || q.s.days.length || q.s.ops.length).sort((a, b) => a.w.name.localeCompare(b.w.name)), late = q => q.s.days.reduce((n, d) => n + (lateMin(d.date, q.w.id) ? 1 : 0), 0);
+  const mon = mName(ym), when = `Tayyorlandi: ${DD(t)}, ${hm(now())}`, SUM = (c, n, v, s) => [v, s, n ? `SUM(${xcol(c)}4:${xcol(c)}${3 + n})` : ''], N = ws.length, tot = f => ws.reduce((a, q) => a + f(q), 0), r1 = v => +v.toFixed(1), r2 = v => +v.toFixed(2);
+  const pay = {
+    name: 'Oylik hisob', tab: 'E0A63C', title: `SAMRAF. Oylik hisob, ${mon}`, sub: `Oyda ${workdays(ym)} ish kuni. ${when}`, left: 2, hh: 36,
+    w: [5, 26, 16, 16, 11, 14, 10, 12, 16, 14, 14, 15, 16, 18], head: ['№', 'Ishchi', 'Kasbi', 'Oylik maoshi', 'Kelgan kuni', 'Hisoblangan kun', 'Soat', 'Kechikkan kuni', 'Hisoblandi', 'Bonus', 'Jarima', 'Avans', 'Berilgan oylik', 'Qo‘lga beriladi'],
+    rows: ws.map((q, i) => { const r = i + 4, s = q.s; return [[i + 1, 'c'], [q.w.name, 'b'], [q.w.position || 'Ishchi', 't'], [salaryAt(q.w, ym + '-31'), 's'], [s.came, 'c'], [r2(s.stavka), 'd'], [r1(s.hours), 'd'], late(q) ? [late(q), 'w'] : ['', 'c'], [s.earned, 's'], [s.bonus, 'g'], [s.jarima, 'r'], [s.avans, 's'], [s.oylik, 's'], [s.net, s.net < 0 ? 'neg' : 'net', `I${r}+J${r}-K${r}-L${r}-M${r}`]]; }),
+    total: [['', 'tt'], ['JAMI', 'tt'], ['', 'tt'], SUM(3, N, tot(q => salaryAt(q.w, ym + '-31')), 'ts'), SUM(4, N, tot(q => q.s.came), 'tc'), SUM(5, N, r2(tot(q => r2(q.s.stavka))), 'td'), SUM(6, N, r1(tot(q => r1(q.s.hours))), 'td'), SUM(7, N, tot(late), 'tc'), ...['earned', 'bonus', 'jarima', 'avans', 'oylik', 'net'].map((k, i) => SUM(8 + i, N, tot(q => q.s[k]), 'ts'))],
+    notes: ['Hisoblandi = oylik maosh ÷ oydagi ish kunlari × hisoblangan kun.', 'Qo‘lga beriladi = hisoblandi + bonus − jarima − avans − berilgan oylik. Qizil bo‘lsa, ishchi ortiqcha olgan.']
+  };
+  const mark = (d, w) => { const i = dayInfo(d, w.id), p = ((S.plans || {})[d] || {})[w.id], sun = wday(d) === 0; if (i.shifts.length || i.manual) return i.stavka ? [i.stavka, i.stavka > 1 ? 'qx' : i.stavka === 1 ? 'q1' : 'qh'] : [i.open ? '•' : 0, i.open ? 'qh' : 'q0']; return p && p.v === 'no' ? ['R', 'qr'] : sun ? ['', 'qs'] : d < t && !(w.startDate > d) && !w.deleted ? ['–', 'q0'] : ['', 'qe']; };
+  const grid = {
+    name: 'Davomat', tab: '1F6B4F', title: `SAMRAF. Davomat, ${mon}`, sub: 'Har katakda o‘sha kun uchun hisoblangan kun turadi', left: 1, w: [26, ...D.map(() => 5.3), 9, 9], head: ['Ishchi', ...D.map((d, i) => [`${i + 1}\n${wd(d)}`, wday(d) === 0 ? 'hs' : 'head']), 'Keldi', 'Jami kun'],
+    rows: ws.map((q, i) => [[q.w.name, 'b'], ...D.map(d => mark(d, q.w)), [q.s.came, 'c'], [r2(q.s.stavka), 'days', `SUM(B${i + 4}:${xcol(dn)}${i + 4})`]]),
+    total: [['Kelganlar soni', 'tt'], ...D.map(d => { const n = ws.filter(q => { const x = dayInfo(d, q.w.id); return x.shifts.length || x.stavka; }).length; return [n || '', 'tc']; }), SUM(dn + 1, N, tot(q => q.s.came), 'tc'), SUM(dn + 2, N, r2(tot(q => r2(q.s.stavka))), 'td')],
+    notes: ['1 = to‘liq kun, 0.5 = yarim kun, 1.25 va 1.5 = ortiqcha ishlagan.', 'R = ruxsat olgan, – = kelmagan, • = hozir ishda, bo‘sh kulrang = yakshanba.']
+  };
+  const L = ws.flatMap(q => q.s.days.map(d => ({ w: q.w, d }))).sort((a, b) => a.d.date.localeCompare(b.d.date) || a.w.name.localeCompare(b.w.name));
+  const log = {
+    name: 'Kelish-ketish', tab: '2F4A86', title: `SAMRAF. Kelish va ketish, ${mon}`, sub: `${L.length} ta yozuv. Ish boshlanishi ${cfg('workStart')}`, filter: 1, w: [13, 11, 26, 12, 12, 10, 14, 22, 11, 26], head: ['Sana', 'Hafta kuni', 'Ishchi', 'Keldi', 'Ketdi', 'Soat', 'Hisoblangan kun', 'Kechikish', 'Smena', 'Joyi'],
+    rows: L.map(({ w, d }) => { const s = d.shifts, m = lateMin(d.date, w.id), e = s[s.length - 1]; return [[DD(d.date), 'c'], [wd(d.date), 'c'], [w.name, 'b'], [s.length ? hm(s[0].in) : 'qo‘lda', 'c'], [!s.length ? '' : e.out ? hm(e.out) : d.open ? 'hozir ishda' : 'belgilanmagan', 'c'], [r1(d.hours), 'd'], [d.stavka, 'd'], [m ? lateText(m) : '', 'w'], [s.length, 'c'], [[...new Set(s.map(x => x.place).filter(Boolean))].join(', '), 't']]; })
+  };
+  const C = list(S.cash).filter(c => c.date.startsWith(ym)).sort((a, b) => a.date.localeCompare(b.date) || a.ts - b.ts), cs = f => C.filter(f).reduce((a, c) => a + c.amount, 0), nc = C.length, kin = cs(c => cashSign(c.type) > 0), kout = cs(c => cashSign(c.type) < 0);
+  const cash = {
+    name: 'Kassa', tab: 'A8322A', title: `SAMRAF. Kassa, ${mon}`, sub: `Kirim ${money(kin)} so‘m, chiqim ${money(kout)} so‘m, farqi ${money(kin - kout)} so‘m`, filter: 1, w: [13, 13, 26, 40, 17, 17, 20], head: ['Sana', 'Turi', 'Ishchi', 'Izoh', 'Kirim', 'Chiqim', 'Oylikka ta’siri (bonus, jarima)'],
+    rows: C.map(c => { const z = cashSign(c.type), o = c.orderId && (S.orders || {})[c.orderId]; return [[DD(c.date), 'c'], [CASH[c.type][0], 'b'], [c.workerId ? nameOf(c.workerId) : '', 't'], [c.note || (o && o.title) || '', 't'], [z > 0 ? c.amount : '', 'g'], [z < 0 ? c.amount : '', 'r'], [z ? '' : c.type === 'jarima' ? -c.amount : c.amount, 's']]; }),
+    total: [['JAMI', 'tt'], ['', 'tt'], ['', 'tt'], ['', 'tt'], SUM(4, nc, kin, 'ts'), SUM(5, nc, kout, 'ts'), SUM(6, nc, cs(c => c.type === 'bonus') - cs(c => c.type === 'jarima'), 'ts')]
+  };
+  const O = orders().filter(o => isLive(o) || dkey(o.createdAt || 0).startsWith(ym) || pays(o).some(p => dkey(p.ts).startsWith(ym))), no = O.length, os = f => O.reduce((a, o) => a + f(o), 0);
+  const zak = {
+    name: 'Zakazlar', tab: '0B1328', title: 'SAMRAF. Zakazlar', sub: `Ishdagi zakazlar va ${mon} oyida ochilgan yoki pul to‘langanlari`, left: 1, filter: 1, w: [32, 20, 18, 13, 13, 34, 16, 16, 16], head: ['Zakaz', 'Mijoz', 'Telefon', 'Holati', 'Muddati', 'Ishchilar', 'Narxi', 'To‘langan', 'Qarzi'],
+    rows: O.map((o, i) => [[o.title, 'b'], [o.client || '', 't'], [o.phone || '', 't'], [STAT[o.status][0], 'c'], [o.deadline ? DD(o.deadline) : '', 'c'], [Object.keys(o.workers || {}).map(nameOf).join(', '), 't'], [o.total || 0, 's'], [paid(o), 'g'], [(o.total || 0) - paid(o), 'r', `G${i + 4}-H${i + 4}`]]),
+    total: [['JAMI', 'tt'], ...Array(5).fill(['', 'tt']), SUM(6, no, os(o => o.total || 0), 'ts'), SUM(7, no, os(paid), 'ts'), SUM(8, no, os(o => (o.total || 0) - paid(o)), 'ts')]
+  };
+  saveFile(`SamRaf_${ym}.xlsx`, xlsx([pay, grid, log, cash, zak]), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 }
 
 /* ===================== 7. ISHCHI OYNALARI ===================== */
@@ -1148,7 +1292,7 @@ const getPos = () => new Promise((ok, no) => navigator.geolocation ? navigator.g
 const workPos = () => { const g = () => ({ lat: +G.lat.toFixed(6), lng: +G.lng.toFixed(6), acc: Math.round(G.acc) }), old = G ? Date.now() - G.ts : 1e9; return old < 15000 ? Promise.resolve(g()) : old < 60000 ? Promise.race([getPos(), sleep(6000).then(g)]) : getPos(); };
 const gpsErr = e => e.code === 1 ? 'Telefon sozlamasida SamRaf uchun joylashuvga ruxsat bering' : e.code === 0 ? 'Bu telefonda GPS ishlamaydi' : 'GPS joyni topa olmadi. Ochiqroq joyga chiqib, qayta bosing';
 async function gpsStart() {
-  if (gWatch !== null || !navigator.geolocation || !U || U.role !== 'worker') return;
+  if (gWatch !== null || !navigator.geolocation || !isCrew()) return;
   let st = 'prompt'; try { st = (await navigator.permissions.query({ name: 'geolocation' })).state; } catch { /* eski brauzer */ }
   if ((st !== 'granted' && !G) || view !== 'bugun' || gWatch !== null) return;
   gWatch = navigator.geolocation.watchPosition(p => { G = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, ts: Date.now() }; gErr = ''; drawGps(); track(); }, e => { gErr = gpsErr(e); drawGps(); }, { enableHighAccuracy: true, maximumAge: 8000, timeout: 30000 });
@@ -1198,13 +1342,12 @@ function sparks() {
 /* keyingi stavkagacha qancha qoldi; qator faqat chiziqchadan keyin bo'linadi */
 const nextText = h => { const n = SEG.find(x => h < x[0]); return n ? `${n[1]}\u00a0kunga ` + `${hText(n[0] - h)} qoldi`.replace(/ /g, '\u00a0') : 'Eng yuqori stavka'; };
 VIEWS.bugun = el => {
-  const id = U.key, os = openShift(id), i = dayInfo(os ? os.date : today(), id), p = planOf(today(), id), mine = orders().filter(o => isLive(o) && (o.workers || {})[id]);
+  const id = U.key, os = openShift(id), i = dayInfo(os ? os.date : today(), id), mine = orders().filter(o => isLive(o) && (o.workers || {})[id]);
   const gps = '<p class="gps" id="gpsLine"></p>';
   const main = os ? `<div class="forge">${weldSvg(i.hours, true)}<div class="disc"><span class="mut small">${hm(os.shift.in)} dan beri</span><span class="timer" id="timer">${hms(i.hours * 36e5)}</span><span class="stv" id="stv">${i.stavka} kun</span><span class="mut" id="nextStv">${nextText(i.hours)}</span></div>${torchSvg(i.hours)}</div><button class="btn hot big" data-act="checkOut">${ic('log-out')}<span>Ishdan ketdim</span></button>`
     : i.shifts.length ? `<div class="forge">${weldSvg(i.hours)}<div class="disc"><span class="mut small">Bugun ishladingiz</span><span class="timer">${i.stavka} kun</span><span class="stv">${hText(i.hours)}</span><span class="mut small num">${shiftText(i)}</span></div></div><button class="btn big" id="inBtn" data-act="checkIn">${ic('flame')}<span>2-smena: qo‘shimcha ish</span></button>${gps}`
       : `<div class="forge"><span class="halo"></span>${weldSvg(0)}<button class="disc" id="inBtn" data-act="checkIn">${ic('flame')}<b class="lbl">Ishga keldim</b></button></div>${gps}`;
   put(el, `${main}
-  ${!i.shifts.length && !os ? `<div class="card"><h3>Bugun ishga chiqasizmi?</h3><div class="row"><button class="btn grow ${p && p.v === 'yes' ? 'okb' : ''}" data-act="plan" data-v="yes">${ic('check')}<span>Chiqaman</span></button><button class="btn grow ${p && p.v === 'no' ? 'danger' : ''}" data-act="plan" data-v="no">${ic('x')}<span>Chiqmayman</span></button></div></div>` : ''}
   <div class="plate strip"><div><b id="clock">${hm(now())}</b><span>Hozir</span></div><div><b>${cfg('workStart')}–${cfg('workEnd')}</b><span>Ish vaqti</span></div><div><b class="txt">${esc(os ? os.shift.place || 'Ishdasiz' : (S.workplace || {}).name || 'Belgilanmagan')}</b><span>Ish joyi</span></div></div>
   <button class="btn big" data-act="report" data-id="">${ic('camera')}<span>Ish atchoti: rasm yoki video</span></button>
   ${mine.length ? `<div class="sec"><h2>Menga berilgan ishlar</h2></div>${mine.slice(0, 3).map(orderCard).join('')}` : ''}`);
@@ -1219,8 +1362,8 @@ async function checkIn(d, btn) {
     const g = await workPos(); G = { ...g, ts: Date.now() }; gErr = '';
     const n = nearest(g, U.key);
     if (!inside(n)) { btn.classList.add('shake'); setTimeout(() => btn.classList.remove('shake'), 500); chime('alarm'); return toast(`Ish joyidan ${distText(n.d)} uzoqdasiz. ${n.radius} m ichida bo‘lsangiz bosiladi.`, 'err'); }
-    const t = now(), date = dkey(t), first = !dayInfo(date, U.key).shifts.length, late = first ? Math.round((t - at(date, cfg('workStart'))) / 6e4) : 0;
-    commit({ [`attendance/${date}/${U.key}/shifts/${uid('s')}`]: { in: t, place: n.name, gpsIn: g }, ['locations/' + U.key]: { lat: g.lat, lng: g.lng, ts: t }, ...note('boss', `${U.name} ${first ? 'ishga keldi' : '2-smenani boshladi'}: ${hm(t)}, ${n.name}${late > 15 ? `, ${hText(late / 60)} kechikdi` : ''}`, 'davomat') });
+    const t = now(), date = dkey(t), first = !dayInfo(date, U.key).shifts.length, late = first ? lateAt(date, t, U.key) : 0;
+    commit({ [`attendance/${date}/${U.key}/shifts/${uid('s')}`]: { in: t, place: n.name, gpsIn: g }, ['locations/' + U.key]: { lat: g.lat, lng: g.lng, ts: t }, ...note('boss', `${U.name} ${first ? 'ishga keldi' : '2-smenani boshladi'}: ${hm(t)}, ${n.name}${late ? `, ${lateText(late)}` : ''}`, 'davomat') });
     chime('ok'); navigator.vibrate && navigator.vibrate(60); toast('Ish vaqti boshlandi. Omad!'); setTimeout(sparks, 60);
   } catch (e) { gErr = gpsErr(e); toast(gErr, 'err'); }
   finally { btn.classList.remove('busy'); btn.disabled = false; drawGps(); gpsStart(); }
@@ -1253,18 +1396,18 @@ VIEWS.ishlar = el => {
 };
 VIEWS.men = el => {
   const id = U.key, ym = V.wYm, st = monthStats(id, ym), w = worker(id) || {}, R = list(S.requests).filter(r => r.workerId === id).sort((a, b) => b.ts - a.ts).slice(0, 8), T = list(S.tools).filter(t => ((t.holders || {})[id] || {}).qty > 0), kv = (a, b) => `<div class="kv"><span>${a}</span><span>${b}</span></div>`;
-  put(el, `<div class="hero"><p class="mut">${st.net < 0 ? 'Ortiqcha olingan' : 'Olishim kerak'}</p>${big(Math.abs(st.net), st.net < 0 ? 'bad' : '')}</div>
+  put(el, `<div class="hero"><p class="mut">${mName(ym)}: ishlagan kunlarim</p><div class="hero-num">${+st.stavka.toFixed(2)} <span class="u">kun</span></div></div>
   <button class="btn hot big" data-act="newRequest">${ic('hand-coins')}<span>Avans yoki ruxsat so‘rash</span></button>
-  <div class="card">${monthBar(ym, 'wMonth')}<div style="margin-top:10px">${kv('Ishladim', `${+st.stavka.toFixed(2)} kun, ${st.hours.toFixed(1)} soat`)}${kv('1 kunlik haq', som(rateAt(w, ym === today().slice(0, 7) ? today() : ym + '-28')))}${kv('Hisoblandi', som(st.earned))}${kv('Bonus', '+ ' + som(st.bonus))}${kv('Jarima', '− ' + som(st.jarima))}${kv('Avans', '− ' + som(st.avans))}${st.oylik ? kv('Olingan oylik', '− ' + som(st.oylik)) : ''}</div><button class="btn" style="width:100%;margin-top:12px" data-act="payslip" data-w="${id}" data-m="${ym}">${ic('file-text')}<span>Vedomostni ko‘rish</span></button></div>
+  <div class="card">${monthBar(ym, 'wMonth')}<div style="margin-top:10px">${kv('Ishga kelganim', `${st.came} kun, ${st.hours.toFixed(1)} soat`)}${kv('Oylik maoshim', som(salaryAt(w, ym + '-31')))}${kv('Bonus', som(st.bonus))}${kv('Jarima', som(st.jarima))}${kv('Olgan avansim', som(st.avans))}${st.oylik ? kv('Olingan oylik', som(st.oylik)) : ''}</div></div>
   ${R.length ? `<div class="card"><h3>Zayavkalarim</h3>${R.map(r => `<div class="li"><div class="grow"><div class="t">${REQ[r.type]}${r.type === 'avans' ? ': ' + som(r.amount) : r.date ? ': ' + dName(r.date) : ''}</div>${r.text ? `<div class="mut small break">${esc(r.text)}</div>` : ''}</div><span class="tag ${r.status === 'ok' ? 'g' : r.status === 'no' ? 'r' : 'y'}">${r.status === 'ok' ? 'Tasdiqlandi' : r.status === 'no' ? 'Rad etildi' : 'Kutilmoqda'}</span></div>`).join('')}</div>` : ''}
   ${st.ops.length ? `<div class="card"><h3>Avans, bonus, jarimalar</h3>${st.ops.map(c => `<div class="li"><div class="grow"><span class="tag ${CASH[c.type][1]}">${CASH[c.type][0]}</span> <span class="mut small">${dName(c.date)}</span>${c.note ? `<div class="small break" style="margin-top:3px">${esc(c.note)}</div>` : ''}</div><b class="money">${money(c.amount)}</b></div>`).join('')}</div>` : ''}
   <div class="card"><h3>Menga berilgan instrumentlar</h3>${T.map(t => `<div class="li">${ic('wrench')}<div class="grow t">${esc(t.name)}</div><b>${t.holders[id].qty} ta</b></div>`).join('') || '<p class="mut">Sizga instrument biriktirilmagan.</p>'}</div>
-  ${deviceHtml()}<button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button>`);
+  ${isBoss() ? '' : `${deviceHtml()}<button class="btn danger" data-act="logout">${ic('log-out')}<span>Chiqish</span></button>`}`);
 };
 
 /* ===================== 8. CHAT ===================== */
 let replyTo = null, drawnChat = '', rec = null;
-function msgPatch(chat, m) { return { [`messages/${chat}/${uid('m')}`]: { from: U.key, ts: now(), kind: 'text', text: '', ...m } }; }
+function msgPatch(chat, m) { return { [`messages/${chat}/${uid('m')}`]: { from: U.key, ts: now(), kind: 'text', text: '', ...(chat !== 'group' && !chat.split('__').includes('admin') ? { to: chat.split('__').find(x => x !== U.key) } : {}), ...m } }; }
 const curChat = () => myChats().find(c => c.peer === V.chat) || myChats()[0];
 const talking = () => view === 'chat' && V.chatOpen;          // yozishma ochiq (ro'yxat emas)
 const hueOf = k => 'c' + [...String(k)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 6;   // har kishining o'z rangi
@@ -1274,8 +1417,8 @@ const chatDay = t => { const d = dkey(t); return d === today() ? hm(t) : d === a
 const TICK = `<span class="tick">${ic('check')}${ic('clock')}</span>`;
 function chatStatus(p) {
   if (syncState === 'off') return 'Internet kutilmoqda';
-  if (p === 'group') return isBoss() ? `Boshliq, prorab va ${workersOn().length} ishchi` : 'Hamma shu yerda yozadi';
-  const os = isBoss() && worker(p) && openShift(p); return os ? `<span class="ok">hozir ishda, ${hm(os.shift.in)} dan</span>` : esc((isBoss() && worker(p) || {}).position || 'Shaxsiy yozishma');
+  if (p === 'group') return isBoss() ? `Boshliq va ${workersOn().length} ishchi` : 'Hamma shu yerda yozadi';
+  const os = isBoss() && worker(p) && openShift(p); return os ? `<span class="ok">hozir ishda, ${hm(os.shift.in)} dan</span>` : esc(isLead(p) ? 'Admin' : (isBoss() && worker(p) || {}).position || 'Shaxsiy yozishma');
 }
 /* suhbatlar ro'yxati: gruppa tepada, qolgani oxirgi xabar bo'yicha */
 function chatList() {
@@ -1313,7 +1456,7 @@ VIEWS.chat = () => {
   [...log.children].forEach(n => { const c = cls[n.dataset.k]; if (c) n.className = c + (!switched && byId[n.dataset.k].ts > last || n.classList.contains('new') ? ' new' : ''); });
   log._last = M.length ? M[M.length - 1].ts : 0; drawnChat = cur.key; markWait();
   if (switched || near || M.length && M[M.length - 1].from === U.key && log._last > last) scrollChat(switched && sep);
-  if (!document.hidden && unread(cur.key)) commit({ [`reads/${U.key}/c_${cur.key}`]: now() });
+  if (!document.hidden && unread(cur.key)) commit({ [`reads/${U.key}/c_${cur.key}`]: seenTs(msgs(cur.key)) });
 };
 /* hali bazaga yetmagan xabarda soat, yetganida belgi turadi */
 function markWait() { const w = new Set(outbox.flatMap(o => Object.keys(o.p)).map(k => k.split('/').pop())); $$('#chatLog .mrow.me').forEach(n => n.classList.toggle('wait', w.has(n.dataset.k))); }
@@ -1381,12 +1524,12 @@ async function playVoice(d, btn) {
 const formErr = (f, t) => { const e = $('.form-err', f); e.hidden = !t; e.textContent = t || ''; if (t) e.scrollIntoView({ block: 'nearest' }); return false; };
 function resetForm(id) { const f = $('#' + id); f.reset(); formErr(f, ''); return f; }
 const mval = (i, v) => { i.value = v ? money(v) : ''; };
-const wOpts = sel => workersOn().map(w => `<option value="${w.id}" ${w.id === sel ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+const wOpts = (sel, me) => workersOn().filter(w => me || !isMe(w.id)).map(w => `<option value="${w.id}" ${w.id === sel ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
 let orderGps = null;
 const showOrderGps = () => { $('#orderGpsText').textContent = orderGps ? `Belgilandi, radius ${orderGps.radius} m` : 'Belgilanmagan'; };
 const ruxLat = s => s.toLowerCase().replace(/[ʻ‘’'`]/g, '').replace(/[^a-z0-9]/g, '');
 function suggestLogin(name, self) { const base = ruxLat(name.trim().split(/\s+/)[0] || '') || 'ishchi'; let l = base, n = 2; while (loginTaken(l, self)) l = base + n++; return l; }
-function loginTaken(l, self) { const a = { adminLogin: '', prorabLogin: '', ...S.auth }; return [a.adminLogin, a.prorabLogin].some(x => x.toLowerCase() === l) || list(S.workers).some(w => !w.deleted && w.id !== self && String(w.login).toLowerCase() === l); }
+function loginTaken(l, self) { return String((S.auth || {}).adminLogin || 'admin').toLowerCase() === l || list(S.workers).some(w => !w.deleted && w.id !== self && String(w.login).toLowerCase() === l); }
 
 function orderForm(id) {
   const f = resetForm('orderForm'), o = id ? S.orders[id] : null; f.elements.id.value = id || '';
@@ -1400,7 +1543,7 @@ function orderForm(id) {
 function workerForm(id) {
   const f = resetForm('workerForm'), w = id ? worker(id) : null, E = f.elements; E.id.value = id || '';
   $('#workerFormTitle').textContent = w ? 'Ishchini tahrirlash' : 'Yangi ishchi'; $('#salaryDateLabel').textContent = w ? 'Yangi oylik qaysi sanadan' : 'Ish boshlagan sana';
-  E.date.value = w ? today().slice(0, 7) + '-01' : today(); E.salary.closest('.field').hidden = E.card.closest('.field').hidden = !canMoney();
+  E.date.value = w ? today().slice(0, 7) + '-01' : today(); E.salary.closest('.grid2').hidden = !canMoney() || isMe(id); E.card.closest('.field').hidden = !canMoney();
   if (w) { ['name', 'phone', 'position', 'card', 'login', 'pass', 'note'].forEach(k => { E[k].value = w[k] || ''; }); mval(E.salary, salaryAt(w, today())); }
   if (!E.pass.value) E.pass.value = gen(); if (w && !w.login) E.login.value = suggestLogin(w.name, id);
   f.dataset.auto = w ? '' : '1'; salaryCalc(); openSheet('sh-worker');
@@ -1425,7 +1568,9 @@ const A = {
   confirmNo: () => closeSheet('sh-confirm'), confirmYes: () => { const f = confirmFn; confirmFn = null; closeSheet('sh-confirm'); f && f(); },
   togglePass: (d, b) => { const i = $('#passInput'), s = i.type === 'password'; i.type = s ? 'text' : 'password'; b.innerHTML = ic(s ? 'eye-off' : 'eye'); },
   logout: async () => { if (outbox.length) await Promise.race([flush(), sleep(4000)]); ask(outbox.length ? `Internet yo‘q: ${outbox.length} ta yozuv hali yuborilmagan. Chiqsangiz, ular o‘chadi.` : 'Ilovadan chiqasizmi?', 'Chiqish', logout); },
-  openNotifs: () => { const seen = readTs('notif'); openDyn('Bildirishnomalar', () => { const N = myNotes().slice(0, 60); return N.length ? `<div class="card list">${N.map(noteRow).join('')}</div>` : `<div class="empty">${ic('bell')}<b>Hozircha jim</b>Yangi voqealar shu yerda chiqadi.</div>`; }); if (myNotes().some(n => n.ts > seen)) commit({ [`reads/${U.key}/notif`]: now() }); },
+  openNotifs: () => { const seen = readTs('notif'); openDyn('Bildirishnomalar', () => { const N = myNotes().slice(0, 60); return N.length ? notesHtml(N) : `<div class="empty">${ic('bell')}<b>Hozircha jim</b>Yangi voqealar shu yerda chiqadi.</div>`; }); if (myNotes().some(n => n.ts > seen)) commit({ [`reads/${U.key}/notif`]: seenTs(myNotes()) }); },
+  delNote: d => commit(isCrew() ? { [`reads/${U.key}/hid/${d.id}`]: 1 } : { ['notifications/' + d.id]: null }),
+  clearNotes: () => ask('Hamma bildirishnomalar o‘chirilsinmi?', 'O‘chirish', () => { commit(isCrew() ? { [`reads/${U.key}/clr`]: seenTs(myNotes()), [`reads/${U.key}/hid`]: null } : Object.fromEntries(myNotes().map(n => ['notifications/' + n.id, null]))); toast('Tozalandi'); }),
   noteGo: d => { closeSheet('sh-dyn'); if (d.v && TITLES.hasOwnProperty(d.v)) go(d.v); },
   /* davomat */
   calDay: d => { V.date = d.d; render(true); }, calToday: () => { V.date = today(); V.ym = today().slice(0, 7); render(true); }, calMonth: d => { V.ym = addMonth(V.ym, +d.n); render(true); },
@@ -1465,7 +1610,7 @@ const A = {
   /* zayavka */
   reqTab: d => { V.reqTab = d.v; render(true); }, newRequest: () => { const f = resetForm('requestForm'); f.elements.date.value = addDays(today(), 1); reqSync(); openSheet('sh-request'); },
   decide: d => {
-    const r = S.requests[d.id]; if (!r || r.status !== 'pending') return; const ok = d.v === 'ok'; if (ok && r.type === 'avans' && !canMoney()) return toast('Avansni boshliq tasdiqlaydi', 'err'); const p = { [`requests/${d.id}/status`]: d.v, [`requests/${d.id}/by`]: U.key };
+    const r = S.requests[d.id]; if (!r || r.status !== 'pending' || isMe(r.workerId)) return; const ok = d.v === 'ok'; if (ok && r.type === 'avans' && !canMoney()) return toast('Avansni boshliq tasdiqlaydi', 'err'); const p = { [`requests/${d.id}/status`]: d.v, [`requests/${d.id}/by`]: U.key };
     if (ok && r.type === 'avans') p['cash/c_' + d.id] = { type: 'avans', amount: r.amount, workerId: r.workerId, date: today(), month: today().slice(0, 7), note: r.text || 'Zayavka bo‘yicha', ts: now(), by: U.key };
     if (ok && r.type === 'ruxsat' && r.date) p[`plans/${r.date}/${r.workerId}`] = { v: 'no', reason: 'Ruxsat olgan', ts: now() };
     Object.assign(p, note(r.workerId, `${REQ[r.type]} so‘rovingiz ${ok ? 'tasdiqlandi' : 'rad etildi'}${r.type === 'avans' ? ': ' + money(r.amount) + ' so‘m' : ''}`, 'men')); commit(p); toast(ok ? (r.type === 'avans' ? 'Tasdiqlandi va kassaga yozildi' : 'Tasdiqlandi') : 'Rad etildi');
@@ -1474,7 +1619,7 @@ const A = {
   newTool: () => { resetForm('toolForm').elements.id.value = ''; $('#toolFormTitle').textContent = 'Yangi instrument'; openSheet('sh-tool'); },
   editTool: d => { const f = resetForm('toolForm'), t = S.tools[d.id]; f.elements.id.value = d.id; ['name', 'qty', 'code'].forEach(k => { f.elements[k].value = t[k] ?? ''; }); $('#toolFormTitle').textContent = 'Instrumentni tahrirlash'; openSheet('sh-tool'); },
   delTool: d => ask('Instrument ro‘yxatdan o‘chirilsinmi?', 'O‘chirish', () => commit({ ['tools/' + d.id]: null })),
-  giveTool: d => { if (!workersOn().length) return toast('Avval ishchi qo‘shing', 'err'); const f = resetForm('giveForm'), t = S.tools[d.id]; f.elements.id.value = d.id; f.elements.worker.innerHTML = wOpts(); f.elements.qty.max = free(t); $('#giveInfo').textContent = `${t.name}: omborda ${free(t)} ta bor`; openSheet('sh-give'); },
+  giveTool: d => { if (!workersOn().length) return toast('Avval ishchi qo‘shing', 'err'); const f = resetForm('giveForm'), t = S.tools[d.id]; f.elements.id.value = d.id; f.elements.worker.innerHTML = wOpts('', 1); f.elements.qty.max = free(t); $('#giveInfo').textContent = `${t.name}: omborda ${free(t)} ta bor`; openSheet('sh-give'); },
   toolBack: d => { const t = S.tools[d.id], q = t.holders[d.w].qty; ask(`${nameOf(d.w)} ${q} ta “${t.name}”ni qaytardimi?`, 'Ha, qaytardi', () => commit({ [`tools/${d.id}/holders/${d.w}`]: null })); },
   newMaterial: () => { resetForm('materialForm').elements.id.value = ''; $('#materialFormTitle').textContent = 'Yangi material'; openSheet('sh-material'); },
   editMaterial: d => { const f = resetForm('materialForm'), m = S.materials[d.id]; f.elements.id.value = d.id; ['name', 'qty', 'unit', 'min'].forEach(k => { f.elements[k].value = m[k] ?? ''; }); $('#materialFormTitle').textContent = 'Materialni tahrirlash'; openSheet('sh-material'); openDel(d.id); },
@@ -1483,14 +1628,20 @@ const A = {
   /* ishchilar */
   newWorker: () => workerForm(), editWorker: d => workerForm(d.id), showCreds: d => creds(d.id),
   shareCreds: d => { const w = worker(d.id); share(`SamRaf Davomat ilovasi\n${location.origin + location.pathname}\nLogin: ${w.login}\nParol: ${w.pass}`, 'SamRaf Davomat'); },
-  delWorker: d => ask(`${nameOf(d.id)} o‘chirilsinmi? U endi ilovaga kira olmaydi, eski hisoblari saqlanadi.`, 'O‘chirish', () => { const p = { [`workers/${d.id}/deleted`]: true }, c = ((R.boss || {}).creds || {})[d.id]; Object.entries(S.orders || {}).forEach(([o, v]) => { if ((v.workers || {})[d.id] && isLive(v)) p[`orders/${o}/workers/${d.id}`] = null; }); commitDb({ ...toDb(p), ...(c ? { [credPath(d.id)]: null, ['roles/' + c.uid]: null } : {}) }).then(() => { if (c && !outbox.length) dropAccount(c); }); toast('Ishchi o‘chirildi'); }),
+  leads: () => openDyn('Admin huquqi berish', leadsHtml),
+  leadKassa: () => commit({ 'settings/prorabKassa': !cfg('prorabKassa') }),
+  lead: d => { const on = !isLead(d.id), n = nameOf(d.id); if (shield !== 'ok') return checkShield().then(net => net ? shield === 'ok' && A.lead(d) : toast(SYNC_ERR.off, 'err'));
+    ask(on ? `${n} admin bo‘lsinmi? U ishchilar, zakazlar va davomatni boshqaradi${cfg('prorabKassa') ? ', kassa va hamma oyliklarni ko‘radi' : ''}.` : `${n}dan admin huquqi olinsinmi? U oddiy ishchi bo‘lib qoladi.`, on ? 'Huquq berish' : 'Olib qo‘yish', () => { commit({ ['leads/' + d.id]: on || null, ...note(d.id, on ? 'Boshliq sizga admin huquqini berdi' : 'Admin huquqingiz olindi', on ? 'davomat' : 'bugun') }); toast(on ? `${n} endi admin` : 'Admin huquqi olindi'); }); },
+  delWorker: d => ask(`${nameOf(d.id)} o‘chirilsinmi? U endi ilovaga kira olmaydi, eski hisoblari saqlanadi.`, 'O‘chirish', () => { const p = { [`workers/${d.id}/deleted`]: true, ...((S.leads || {})[d.id] && !isCrew() ? { ['leads/' + d.id]: null } : {}) }, c = ((R.boss || {}).creds || {})[d.id]; Object.entries(S.orders || {}).forEach(([o, v]) => { if ((v.workers || {})[d.id] && isLive(v)) p[`orders/${o}/workers/${d.id}`] = null; }); commitDb({ ...toDb(p), ...(c ? { [credPath(d.id)]: null, ['roles/' + c.uid]: null } : {}) }).then(() => { if (c && !outbox.length) dropAccount(c); }); toast('Ishchi o‘chirildi'); }),
   /* sozlama */
   askNotif: async () => { const r = await Notification.requestPermission(); render(true); if (r === 'granted') { toast('Bildirishnomalar yoqildi'); sysNote('SamRaf Davomat', 'Bildirishnomalar shu ko‘rinishda keladi'); } },
   install: () => { if (installEv) { installEv.prompt(); installEv = null; } else openDyn('Telefonga o‘rnatish', () => '<div class="card"><h3>iPhone</h3><p>Safari’da oching, pastdagi “Ulashish” tugmasini bosing, “Bosh ekranga qo‘shish”ni tanlang.</p></div><div class="card"><h3>Android</h3><p>Chrome’da oching, o‘ng yuqoridagi uch nuqtani bosing, “Ilovani o‘rnatish”ni tanlang.</p></div>'); },
   refresh: () => reload().then(ok => toast(ok ? 'Ma’lumotlar yangilandi' : SYNC_ERR[syncState] || SYNC_ERR.off, ok ? '' : 'err')),
-  shield: () => openDyn('Bazani himoyalash', shieldHtml),
+  shield: () => openDyn(shield === 'old' ? 'Qoidalarni yangilash' : 'Bazani himoyalash', shieldHtml),
+  tgLink: () => openDyn('GitHub’ga ulash', tgLinkHtml),
+  tgKey: async () => { const c = ((R.adm || {}).creds || {}).bot; if (!c) return toast('Avval “Saqlash va sinash”ni bosing', 'err'); try { await navigator.clipboard.writeText(`${c.login}:${c.pass}`); toast('Kalit nusxalandi'); } catch { toast('Nusxa olinmadi', 'err'); } },
   copyRules: async () => { const t = JSON.stringify(RULES, null, 1); try { await navigator.clipboard.writeText(t); toast('Qoidalar nusxalandi'); } catch { share(t, 'Rules'); } },
-  checkShield: async (d, b) => { b.classList.add('busy'); const net = await checkShield(); b.classList.remove('busy'); if (!net) return toast(SYNC_ERR.off, 'err'); toast(shield === 'ok' ? 'Himoya yoqildi' : 'Baza hali ochiq. Rules qo‘yilib, Publish bosilganini tekshiring.', shield === 'ok' ? '' : 'err'); },
+  checkShield: async (d, b) => { b.classList.add('busy'); const net = await checkShield(); b.classList.remove('busy'); if (!net) return toast(SYNC_ERR.off, 'err'); toast(shield === 'ok' ? 'Himoya yoqildi' : `${shield === 'old' ? 'Eski qoidalar turibdi' : 'Baza hali ochiq'}. Rules qo‘yilib, Publish bosilganini tekshiring.`, shield === 'ok' ? '' : 'err'); },
   backup: () => saveFile(`SamRaf_zaxira_${today()}.json`, JSON.stringify(S, null, 1), 'application/json'),
   cleanMedia: () => ask('30 kundan eski rasm, video va ovozli xabarlar bazadan o‘chirilsinmi? Qaytarib bo‘lmaydi.', 'O‘chirish', () => { const lim = now() - 30 * 864e5, p = {}, ids = new Set(); list(S.reports).forEach(r => { if (r.ts < lim && r.media) { p['reports/' + r.id] = null; ids.add(r.media); } }); const q = toDb(p); chatNodes(R).forEach(([c, o]) => list(o).forEach(m => { if (m.ts < lim && m.media) { q[`${c}/${m.id}`] = null; ids.add(m.media); } })); if (!ids.size) return toast('Eski media yo‘q'); commitDb(q); ids.forEach(dropMedia); toast(`${ids.size} ta fayl o‘chirildi`); }),
   importOld: () => ask('Shu telefondagi eski ilova ma’lumotlari (ishchi, zakaz, davomat, kassa) qo‘shilsinmi?', 'Ko‘chirish', () => {
@@ -1501,7 +1652,6 @@ const A = {
     commit(p); toast('Ko‘chirildi. Yangi ishchilarga login bering.');
   }),
   /* ishchi */
-  plan: d => { if (d.v === 'no') { resetForm2('absentForm'); return openSheet('sh-absent'); } commit({ [`plans/${today()}/${U.key}`]: { v: 'yes', ts: now() }, ...note('boss', `${U.name} bugun ishga chiqadi`, 'davomat') }); toast('Boshliqqa yozildi'); },
   checkIn, checkOut, wMonth: d => { V.wYm = addMonth(V.wYm, +d.n); V.wDate = V.wYm === today().slice(0, 7) ? today() : V.wYm + '-01'; render(true); }, wDay: d => { V.wDate = d.d; render(true); },
   stillWorking: () => { local.snooze = Date.now() + 36e5; lsSet(LS_LOCAL, local); $('#banner').hidden = true; },
   /* chat */
@@ -1570,7 +1720,7 @@ const F = {
     const d = { name, phone: E.phone.value.trim(), position: E.position.value.trim(), card: E.card.value.trim(), note: E.note.value.trim() }, p = {};
     if (old) {
       for (const k in d) p[`workers/${id}/${k}`] = d[k];
-      if (canMoney() && sal !== salaryAt(old, date)) { const h = { ...(old.salaryHistory || { '2000-01-01': old.salary || sal }) }; Object.keys(h).filter(k => k >= date).forEach(k => delete h[k]); h[date] = sal; p[`workers/${id}/salaryHistory`] = h; p[`workers/${id}/salary`] = sal; Object.assign(p, note(id, `Oyligingiz ${dName(date)}dan ${money(sal)} so‘m`, 'men')); }
+      if (canMoney() && !isMe(id) && sal !== salaryAt(old, date)) { const h = { ...(old.salaryHistory || { '2000-01-01': old.salary || sal }) }; Object.keys(h).filter(k => k >= date).forEach(k => delete h[k]); h[date] = sal; p[`workers/${id}/salaryHistory`] = h; p[`workers/${id}/salary`] = sal; Object.assign(p, note(id, `Oyligingiz ${dName(date)}dan ${money(sal)} so‘m`, 'men')); }
     } else p['workers/' + id] = { ...d, salary: sal, startDate: date, createdAt: now() };
     if (newCred) await saveCreds(id, { login, pass }, toDb(p)); else commit(p);
     if (newCred) setTimeout(() => creds(id), 60); else toast('Saqlandi');
@@ -1589,22 +1739,27 @@ const F = {
   giveForm(f, E) { const t = S.tools[E.id.value], q = Math.floor(+E.qty.value), w = E.worker.value; if (!(q > 0)) return formErr(f, 'Sonini yozing'); if (q > free(t)) return formErr(f, `Omborda ${free(t)} ta bor`); commit({ [`tools/${E.id.value}/holders/${w}`]: { qty: (((t.holders || {})[w] || {}).qty || 0) + q, ts: now() }, ...note(w, `Sizga ${q} ta “${t.name}” berildi`, 'men') }); toast(`${nameOf(w)}ga berildi`); return true; },
   materialForm(f, E) { const id = E.id.value, n = E.name.value.trim(); if (!n) return formErr(f, 'Nomini yozing'); commit({ ['materials/' + (id || uid('mt'))]: { name: n, qty: Math.max(0, +E.qty.value || 0), unit: E.unit.value, min: Math.max(0, +E.min.value || 0) } }); toast('Saqlandi'); return true; },
   requestForm(f, E) { const type = E.type.value, a = digits(E.amount.value), text = E.text.value.trim(); if (type === 'avans' && !a) return formErr(f, 'Summani yozing'); if ((type === 'material' || type === 'boshqa') && !text) return formErr(f, 'Nima kerakligini yozing'); commit({ ['requests/' + uid('q')]: { workerId: U.key, type, amount: type === 'avans' ? a : 0, date: type === 'ruxsat' ? E.date.value : '', text, status: 'pending', ts: now() }, ...note('boss', `${U.name}: ${REQ[type].toLowerCase()} so‘radi${type === 'avans' ? ', ' + money(a) + ' so‘m' : ''}`, 'zayavka') }); toast('Boshliqqa yuborildi'); return true; },
-  absentForm(f, E) { const r = E.reason.value.trim(); commit({ [`plans/${today()}/${U.key}`]: { v: 'no', reason: r, ts: now() }, ...note('boss', `${U.name} bugun ishga chiqmaydi${r ? ': ' + r : ''}`, 'davomat') }); toast('Boshliqqa xabar berildi'); return true; },
   async authForm(f, E) {
-    const chg = [];
-    for (const k of U.role === 'admin' ? ['admin', 'prorab'] : ['prorab']) {
-      const login = E[k + 'Login'].value.trim().toLowerCase(), pass = E[k + 'Pass'].value.trim(), l0 = S.auth[k + 'Login'], p0 = S.auth[k + 'Pass']; if (login === l0 && pass === p0) continue;
+    const login = E.adminLogin.value.trim().toLowerCase(), pass = E.adminPass.value.trim(), same = login === S.auth.adminLogin && pass === S.auth.adminPass;
+    if (!same) {
       if (!okLogin(login)) return formErr(f, 'Login faqat lotin harfi va raqamdan iborat bo‘lsin'); if (pass.length < 8) return formErr(f, AUTH_ERR.WEAK_PASSWORD);
-      if (login === S.auth[(k === 'admin' ? 'prorab' : 'admin') + 'Login'] || list(S.workers).some(w => !w.deleted && w.login === login)) return formErr(f, AUTH_ERR.EMAIL_EXISTS);
-      chg.push([k, { login, pass }]);
+      if (list(S.workers).some(w => !w.deleted && w.login === login)) return formErr(f, AUTH_ERR.EMAIL_EXISTS);
+      formErr(f, ''); await saveCreds('admin', { login, pass });
     }
-    formErr(f, ''); for (const [k, c] of chg) await saveCreds(k, c);
-    toast(chg.length ? 'Yangi parol saqlandi' : 'O‘zgarish yo‘q'); document.activeElement.blur(); return false;
+    toast(same ? 'O‘zgarish yo‘q' : 'Yangi parol saqlandi'); document.activeElement.blur(); return false;
+  },
+  async tgForm(f, E) {
+    const x = `${E.token.value} ${E.chat.value}`, token = (/\d{6,}:[\w-]{30,}/.exec(x) || [])[0], chat = (/(?:^|[\s:])(-?\d{5,}|@\w{4,})(?=\s|$)/.exec(x.replace(token || '', ' ')) || [])[1];
+    if (!token) return formErr(f, 'Bot tokenini to‘liq qo‘ying: raqamlar, ikki nuqta va harflar'); if (!chat) return formErr(f, 'Gruppa yoki kanal ID raqamini yozing, masalan -1001234567890');
+    formErr(f, ''); E.token.value = token; E.chat.value = chat;
+    const r = await tgSend(token, chat, '✅ SamRaf Davomat ulandi.\n\nIsh kunlari shu yerga yoziladi:\n• ' + cfg('workStart') + ' da kim kelmagani\n• kim qancha kechikib kelgani'); if (r) return formErr(f, r);
+    await commitDb({ 'adm/tg': { token, chat } }); if (!((R.adm || {}).creds || {}).bot) await saveCreds('bot', { login: 'bot-' + gen(), pass: gen() + gen() });
+    toast('Sinov xabari Telegramga yuborildi'); document.activeElement.blur(); render(true); if (!((R.boss || {}).bot || {}).ts) A.tgLink(); return false;
   },
   async setupForm(f, E) {
-    const a = E.adminPass.value.trim(), p = E.prorabPass.value.trim(); if (a.length < 8 || p.length < 8) return formErr(f, AUTH_ERR.WEAK_PASSWORD); if (a === p) return formErr(f, 'Boshliq va prorab paroli har xil bo‘lsin');
+    const a = E.adminPass.value.trim(); if (a.length < 8) return formErr(f, AUTH_ERR.WEAK_PASSWORD);
     formErr(f, ''); const b = $('#setupProg'); b.hidden = false;
-    try { await runSetup(a, p, (n, of) => { b.textContent = `Akkauntlar tayyorlanmoqda: ${n}/${of}`; }); } finally { b.hidden = true; }
+    try { await runSetup(a, (n, of) => { b.textContent = `Akkauntlar tayyorlanmoqda: ${n}/${of}`; }); } finally { b.hidden = true; }
     start('admin'); setTimeout(() => A.shield(), 350); return true;
   }
 };
@@ -1625,8 +1780,9 @@ $('#loginForm').addEventListener('submit', async e => {
     catch (x) { if (x.code === 'OFF' || !await askSetup(login, pass)) no(authErr(x)); return; }
     sess = mkSess('', a); const r = await db('samrafData/roles/' + a.localId); if (!r.ok) throw bad(r); const key = await r.json();
     if (!key) { sess = null; if (!await askSetup(login, pass)) no('Bu login o‘chirilgan'); return; }
+    if (key === 'prorab' || key === 'bot') { sess = null; return no(key === 'bot' ? 'Bu login ilova uchun emas' : NO_PRORAB); }
     saveSess({ ...sess, key }); setUser(key); R = {}; S = compose();
-    if (!await pullStateFromFirebase()) { const t = SYNC_ERR[syncState] || SYNC_ERR.off; if (U) { U = null; saveSess(null); no(t); } return; }
+    if (!await pullStateFromFirebase() || U && U.role === 'lead' && !await pullStateFromFirebase()) { const t = SYNC_ERR[syncState] || SYNC_ERR.off; if (U) { U = null; saveSess(null); no(t); } return; }
     $('#passInput').value = ''; start(key);
   } catch (x) { sess = null; no(SYNC_ERR[errState(x)]); } finally { btn.classList.remove('busy'); }
 });
@@ -1634,13 +1790,15 @@ $('#loginForm').addEventListener('submit', async e => {
 async function askSetup(login, pass) {
   if (!await needSetup()) return false;
   const O = oldForm(await openGet('samrafData')), low = v => String(v ?? '').trim().toLowerCase(), w = list(O.workers).find(x => !x.deleted && low(x.login) === login && String(x.pass).trim() === pass), was = lsGet(LS_SETUP, {});
-  if (login === low(O.auth.adminLogin) && (pass === String(O.auth.adminPass).trim() || pass === (was.admin || {}).pass)) { const f = resetForm('setupForm'); f.elements.adminPass.value = (was.admin || {}).pass || ''; f.elements.prorabPass.value = (was.prorab || {}).pass || gen(); openSheet('sh-setup'); return true; }
+  if (login === low(O.auth.adminLogin) && (pass === String(O.auth.adminPass).trim() || pass === (was.admin || {}).pass)) { const f = resetForm('setupForm'); f.elements.adminPass.value = (was.admin || {}).pass || ''; openSheet('sh-setup'); return true; }
   if (w || (login === low(O.auth.prorabLogin) && pass === String(O.auth.prorabPass).trim())) { const e = $('#loginError'); e.textContent = 'Ilova himoyalanmoqda. Boshliq sizga yangi parol beradi.'; e.hidden = false; return true; }
   return false;
 }
-function setUser(key) { U = { key, role: key === 'admin' || key === 'prorab' ? key : 'worker', name: '' }; synced = false; }
+function setUser(key) { U = { key, role: key === 'admin' ? key : 'worker', name: '' }; synced = false; }
+const NO_PRORAB = 'Prorab logini olib tashlangan. Boshliq sizni ishchi qilib qo‘shib, admin huquqini bersin.';
 function start(key) {
-  if (!U || U.key !== key) { setUser(key); const c = lsGet(LS_STATE, null); R = c && c.k === key ? c.r : {}; overlay(); S = compose(); }
+  if (key === 'prorab') { U = { key, role: 'worker' }; return kicked(NO_PRORAB); }
+  if (!U || U.key !== key) { setUser(key); const c = lsGet(LS_STATE, null); R = c && c.k === key ? c.r : {}; syncRole(); overlay(); S = compose(); }
   U.name = nameOf(key); const old1 = synced && lsGet('samraf_davomat_outbox_v1', null); if (old1) { localStorage.removeItem('samraf_davomat_outbox_v1'); old1.forEach(commit); }   // eski ilovada yuborilmay qolgan yozuvlar
   if (local.user !== key) { local = { user: key, notif: now(), msg: now() }; lsSet(LS_LOCAL, local); }
   $('#login').hidden = true; $('#app').hidden = false; view = ''; go(tabs()[0].id); openStream(); syncClock(); flush(); setTimeout(housekeeping, 8000); checkShield(); requestAnimationFrame(setupGlass);
@@ -1654,7 +1812,7 @@ function logout() {
 let dockSig = '';
 function drawDock() {
   const T = tabs(), pend = isBoss() ? list(S.requests).filter(r => r.status === 'pending').length : 0, chat = myChats().reduce((s, c) => s + (talking() && c.key === curChat().key ? 0 : unread(c.key)), 0);
-  const act = Math.max(0, T.findIndex(t => t.id === view)), idx = T.some(t => t.id === view) ? act : T.length - 1, cnt = { chat, menyu: canMoney() ? pend : 0, zayavka: pend };
+  const act = Math.max(0, T.findIndex(t => t.id === view)), idx = T.some(t => t.id === view) ? act : T.length - 1, cnt = { chat, menyu: pend };
   const sig = JSON.stringify([T.map(t => t.id), idx, cnt]); if (sig === dockSig && $('#dockItems').children.length) return; dockSig = sig;
   $('#dock').style.setProperty('--n', T.length); $('#dock').style.setProperty('--p', idx);
   const el = $('#dockItems'), ids = T.map(t => t.id).join();
@@ -1691,12 +1849,14 @@ async function sysNote(title, body, v) { if (!('Notification' in window) || Noti
 function incoming() {
   const N = myNotes().filter(n => n.ts > (local.notif || 0)), M = myChats().flatMap(c => msgs(c.key).filter(m => m.from !== U.key && !m.report && m.ts > (local.msg || 0)).map(m => ({ ...m, chat: c }))).filter(m => document.hidden || !(talking() && curChat().key === m.chat.key));
   local.notif = Math.max(local.notif || 0, ...N.map(n => n.ts)); local.msg = Math.max(local.msg || 0, ...myChats().flatMap(c => msgs(c.key).map(m => m.ts))); lsSet(LS_LOCAL, local);
-  const all = [...N.map(n => ({ ts: n.ts, t: n.text, v: n.view, h: 'SamRaf Davomat' })), ...M.map(m => ({ ts: m.ts, t: `${nameOf(m.from)}: ${m.text || KIND[m.kind]}`, v: 'chat', h: m.chat.peer === 'group' ? 'Umumiy gruppa' : 'Yangi xabar' }))].sort((a, b) => a.ts - b.ts);
+  const all = [...N.map(n => ({ ts: n.ts, t: noteText(n), v: n.view, h: 'SamRaf Davomat' })), ...M.map(m => ({ ts: m.ts, t: `${nameOf(m.from)}: ${m.text || KIND[m.kind]}`, v: 'chat', h: m.chat.peer === 'group' ? 'Umumiy gruppa' : 'Yangi xabar' }))].sort((a, b) => a.ts - b.ts);
   if (!all.length) return; const l = all[all.length - 1];
   chime('msg'); toast(all.length > 3 ? `${all.length} ta yangi xabar bor` : l.t, 'note'); if (document.hidden) all.slice(-3).forEach(x => sysNote(x.h, x.t, x.v));
 }
 function housekeeping() {                    // baza shishib ketmasligi uchun eskilarini tozalash
-  if (!U || U.role !== 'admin' || !synced || syncState !== 'on' || outbox.length) return; const p = {}, ids = [], newest = o => list(o).sort((a, b) => b.ts - a.ts), X = R.priv || {}, B = R.boss || {}, M = R.money || {}, C = { ...B.creds, ...(R.adm || {}).creds };
+  if (!U || U.role !== 'admin' || !synced || syncState !== 'on' || outbox.length) return; const p = {}, ids = [], newest = o => list(o).sort((a, b) => b.ts - a.ts), X = R.priv || {}, B = R.boss || {}, M = R.money || {}, C = { ...B.creds, ...(R.adm || {}).creds }, pro = shield === 'ok' && C.prorab;
+  if (pro) { p['boss/creds/prorab'] = null; delete C.prorab; }          // eski prorab logini: o'rniga ishchiga admin huquqi beriladi
+  for (const l in S.leads) if (!activeWorker(l)) p['pub/leads/' + l] = null;
   newest(B.notes).slice(400).forEach(n => { p['boss/notes/' + n.id] = null; });
   for (const w in X) newest(X[w].notes).slice(100).forEach(n => { p[`priv/${w}/notes/${n.id}`] = null; });
   chatNodes(R).forEach(([c, o]) => newest(o).slice(500).forEach(m => { p[`${c}/${m.id}`] = null; if (m.media) ids.push(m.media); }));
@@ -1709,7 +1869,7 @@ function housekeeping() {                    // baza shishib ketmasligi uchun es
   for (const w of new Set([...Object.keys(X), ...Object.keys(want)])) for (const c of ['jobs', 'ops']) { const a = (X[w] || {})[c] || {}, b = (want[w] || {})[c] || {}; for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) if (!same(a[id], b[id])) p[`priv/${w}/${c}/${id}`] = b[id] || null; }
   for (const o in M.orders) if (!(B.orders || {})[o]) p['money/orders/' + o] = null;
   for (const w in B.workers) { const n = Object.fromEntries(NAME.filter(k => B.workers[w][k] !== undefined).map(k => [k, B.workers[w][k]])); if (!same(n, ((R.pub || {}).names || {})[w])) p['pub/names/' + w] = n; if (!same((M.pay || {})[w], (X[w] || {}).pay)) p[`priv/${w}/pay`] = (M.pay || {})[w] || null; }
-  if (Object.keys(p).length) { commitDb(p); ids.forEach(dropMedia); }
+  if (Object.keys(p).length) commitDb(p).then(() => { if (pro && !outbox.length) dropAccount(pro); ids.forEach(dropMedia); });
 }
 
 /* ---------- har soniyada ---------- */
@@ -1718,7 +1878,11 @@ setInterval(() => {
   if (!U) return; const t = now(), min = hm(t);
   if (today() !== lastDay) { const o = lastDay; lastDay = today(); if (V.date === o) { V.date = lastDay; V.ym = lastDay.slice(0, 7); } if (V.wDate === o) { V.wDate = lastDay; V.wYm = lastDay.slice(0, 7); } render(); }
   if (min !== lastMin) { lastMin = min; const c = $('#clock'); if (c) c.textContent = min; if (view === 'davomat' && !document.hidden) render(); }
-  if (U.role !== 'worker') return;
+  if (isBoss() && synced && local.gone !== today()) {                   // ish boshlandi: kim kelmaganini bir marta aytadi
+    const G2 = absent().filter(w => !isMe(w.id)); if (G2.length || t > at(today(), cfg('workStart')) + 36e5) { local.gone = today(); lsSet(LS_LOCAL, local); }
+    if (G2.length && t < at(today(), cfg('workStart')) + 36e5) { const x = `${cfg('workStart')} da kelmadi: ${G2.map(w => w.name).join(', ')}`; chime('alarm'); toast(x, 'note'); if (document.hidden) sysNote('Davomat', x, 'davomat'); }
+  }
+  if (!isCrew()) return;
   const os = openShift(U.key);
   if (os && view === 'bugun') {
     const h = os.info.hours, tm = $('#timer'); if (tm) { tm.textContent = hms(h * 36e5); $('#stv').textContent = os.info.stavka + ' kun'; const nx = $('#nextStv'), tx = nextText(h); if (nx.textContent !== tx) nx.textContent = tx; if (new Date(t).getSeconds() === 0 || beads(h) !== drawnBeads) render(); }

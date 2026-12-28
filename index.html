@@ -109,7 +109,7 @@
     <button id="loginBtn" class="btn hot big" type="submit"><span>Kirish</span></button>
   </form>
   </div>
-  <p class="mut small hint">Login va parolni boshliq yoki prorab beradi.</p>
+  <p class="mut small hint">Login va parolni boshliq beradi.</p>
 </section>
 
 <!-- ============ ILOVA ============ -->
@@ -128,7 +128,7 @@
   <div id="banner" class="banner" role="alert" hidden></div>
 
   <main id="main">
-    <!-- BOSHLIQ / PRORAB -->
+    <!-- BOSHLIQ VA ADMINLAR -->
     <section class="view" id="v-davomat">
       <div id="davTop"></div>
       <div class="card mapcard" id="homeMapCard" hidden>
@@ -187,21 +187,25 @@
     <!-- SOZLAMALAR -->
     <section class="view" id="v-sozlama">
       <form id="authForm" class="card" novalidate>
-        <h3>Login va parollar</h3>
-        <div id="authAdminBlock" class="grid2">
-          <label class="field"><span>Boshliq logini</span><input name="adminLogin" autocapitalize="none" autocomplete="off"></label>
-          <label class="field"><span>Boshliq paroli</span><input name="adminPass" autocapitalize="none" autocomplete="off"></label>
-        </div>
+        <h3>Boshliq logini va paroli</h3>
         <div class="grid2">
-          <label class="field"><span>Prorab logini</span><input name="prorabLogin" autocapitalize="none" autocomplete="off"></label>
-          <label class="field"><span>Prorab paroli</span><input name="prorabPass" autocapitalize="none" autocomplete="off"></label>
+          <label class="field"><span>Login</span><input name="adminLogin" autocapitalize="none" autocomplete="off"></label>
+          <label class="field"><span>Parol</span><input name="adminPass" autocapitalize="none" autocomplete="off"></label>
         </div>
         <p class="form-err" hidden></p>
         <button class="btn hot" type="submit">Saqlash</button>
       </form>
+      <form id="tgForm" class="card stack" novalidate>
+        <h3>Telegram bot</h3>
+        <p class="mut">Soat 08:00 da kelmagan ishchilar va kechikib kelganlar Telegramga yoziladi.</p>
+        <div id="tgState"></div>
+        <label class="field"><span>Bot tokeni</span><input name="token" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="123456789:AA…"></label>
+        <label class="field"><span>Gruppa yoki kanal ID raqami</span><input name="chat" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="-100…"></label>
+        <p class="form-err" hidden></p>
+        <button class="btn hot" type="submit">Saqlash va sinash</button>
+      </form>
       <div class="card" id="rulesCard">
         <h3>Ish tartibi</h3>
-        <label class="switch"><span><b>Prorab kassani ko‘radi</b><small>O‘chirilsa, prorabga pul bo‘limi va summalar ko‘rinmaydi</small></span><input type="checkbox" data-set="prorabKassa"><i></i></label>
         <label class="switch"><span><b>Vaqt 08:00 dan hisoblansin</b><small>Yoqilsa, ertaroq kelgan daqiqalar ish soatiga qo‘shilmaydi</small></span><input type="checkbox" data-set="clampStart"><i></i></label>
       </div>
       <div id="deviceCard"></div>
@@ -227,7 +231,6 @@
     <div class="sheet-b">
       <p>Eski parollar ishlamay qoladi. Yangi parollarni qo‘ying, ishchilarnikini ilova o‘zi yaratadi. Ma’lumotlar saqlanib qoladi.</p>
       <label class="field"><span>Boshliqning yangi paroli (kamida 8 ta belgi)</span><input name="adminPass" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
-      <label class="field"><span>Prorabning yangi paroli</span><input name="prorabPass" autocapitalize="none" autocomplete="off" spellcheck="false"></label>
       <p class="mut small">Boshliq parolini yozib qo‘ying, uni hech kimga bermang.</p>
       <p class="calc" id="setupProg" role="status" hidden></p>
       <p class="form-err" hidden></p>
@@ -402,12 +405,6 @@
       <p class="form-err" hidden></p>
     </div>
     <div class="sheet-f"><button class="btn hot big" type="submit"><svg class="ic"><use href="#i-send"/></svg><span>Yuborish</span></button></div>
-  </form></div>
-
-  <div class="sheet" id="sh-absent" role="dialog" aria-modal="true" hidden><form class="panel" id="absentForm" novalidate>
-    <div class="sheet-h"><h2>Bugun chiqmayman</h2><button type="button" class="ibtn" data-act="closeSheet" aria-label="Yopish"><svg class="ic"><use href="#i-x"/></svg></button></div>
-    <div class="sheet-b"><label class="field"><span>Sababi (boshliq ko‘radi)</span><input name="reason" placeholder="Kasal bo‘ldim, to‘y bor…"></label></div>
-    <div class="sheet-f"><button class="btn hot big" type="submit">Boshliqqa xabar berish</button></div>
   </form></div>
 
   <div class="sheet" id="sh-picker" role="dialog" aria-modal="true" hidden><div class="panel">
